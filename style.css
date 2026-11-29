@@ -226,3 +226,4 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 13
 .sch-month { background: #f4f2ea; font-size: 12px; font-weight: 700; color: var(--muted); padding: 6px 14px; }
 .team-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: -6px 0 12px; }
 .seg a, .seg button { min-width: 0; }
+.warn { overflow-wrap: anywhere; word-break: break-word; }
