@@ -634,7 +634,8 @@
       var idx = SEAT_INDEX[c.seat];
       if (idx !== undefined && !bySeat[idx]) bySeat[idx] = c; else rest.push(c);
     });
-    for (var k = 0; k < 4; k++) if (!bySeat[k] && rest.length) { bySeat[k] = rest.shift(); bySeat[k].seatGuessed = true; }
+    var unsure = rest.length > 1; // 1人だけなら残りの席で確定できる
+    for (var k = 0; k < 4; k++) if (!bySeat[k] && rest.length) { bySeat[k] = rest.shift(); bySeat[k].seatGuessed = unsure; }
     var scores = C.sheetScores(bySeat.map(function (c) { return c ? c.score : ''; }), state.data.settings.startScore);
 
     var used = {};
@@ -689,7 +690,7 @@
             '<td><div class="small muted">' + esc(x.team ? x.team.name : (x.col.team || '?')) + '</div>' + esc(x.col.name) + '</td>' +
             '<td>' + who + '</td><td class="num">' + (x.score === '' ? '?' : C.fmtScore(x.score)) + '</td></tr>';
         }).join('') + '</table>' +
-        (o.rows.some(function (x) { return x.col && x.col.seatGuessed; }) ? '<div class="warn">⚠ 席が読み取れなかった人がいます(?印)。席を確認してください</div>' : '') +
+        (o.rows.some(function (x) { return x.col && x.col.seatGuessed; }) ? '<div class="warn">⚠ 席の〇が読み取れなかった人がいます(?印)。仮の席に入れているので、正しい席を選び直してください</div>' : '') +
         '<div class="small muted">写真と見比べて確認し、問題なければ下の「登録する」を押してください。</div>';
     }
     html += (r.note ? '<div class="small muted">メモ: ' + esc(r.note) + '</div>' : '') +
