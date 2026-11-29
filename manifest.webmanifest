@@ -1,0 +1,17 @@
+{
+  "name": "麻雀チーム対抗戦",
+  "short_name": "麻雀リーグ",
+  "description": "麻雀チーム対抗戦の順位表・個人成績・結果管理",
+  "start_url": "./#/standings",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f3f1ea",
+  "theme_color": "#0f3d2e",
+  "lang": "ja",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
