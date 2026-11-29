@@ -585,7 +585,7 @@
     var box = document.getElementById('ocrResult');
     box.innerHTML = '<div class="ocr-wait"><div class="spinner small"></div>読み取り中…(10〜20秒ほどかかります)</div>';
     var photoUrl;
-    resizeImage(file, 2000).then(function (img) {
+    resizeImage(file, 1600).then(function (img) {
       photoUrl = img.url;
       return api.call('readScoreImage', { image: img.base64, mimeType: 'image/jpeg' }, state.token);
     }).then(function (r) {
@@ -595,7 +595,10 @@
       state.ui.ocr = { data: r, photoUrl: photoUrl, applied: null };
       applyOcr();
     }).catch(function (e) {
-      box.innerHTML = '<div class="warn">⚠ ' + esc(e.message) + '</div>';
+      var msg = /Failed to fetch|NetworkError|Load failed/i.test(e.message)
+        ? 'サーバーから応答がありませんでした(読み取りの時間切れか通信の切断)。電波の良い場所で、もう一度お試しください。続く場合は Apps Script の「実行数」で doPost の状態を確認してください'
+        : e.message;
+      box.innerHTML = '<div class="warn">⚠ ' + esc(msg) + '</div>';
     });
   }
 
@@ -685,7 +688,8 @@
           if (x.missing) return '<tr><td>' + C.SEAT_LABEL[x.seat] + '</td><td colspan="3" class="minus">読み取れませんでした</td></tr>';
           var who = x.match ? esc(x.match.user.nickname) + (x.match.exact ? '' : ' <span class="tag">推定</span>') +
             (x.teamMismatch ? ' <span class="tag off">チーム違い</span>' : '')
-            : '<span class="minus">' + x.reason + '・選んでください</span>';
+            : '<span class="minus">' + x.reason + '</span>' +
+              (x.reason === '該当なし' && x.col.name ? ' <button type="button" class="mini-btn" data-act="ocr-register" data-i="' + x.seat + '">＋ユーザー登録</button>' : '');
           return '<tr><td>' + C.SEAT_LABEL[x.seat] + (x.col.seatGuessed ? '<span class="minus">?</span>' : '') + '</td>' +
             '<td><div class="small muted">' + esc(x.team ? x.team.name : (x.col.team || '?')) + '</div>' + esc(x.col.name) + '</td>' +
             '<td>' + who + '</td><td class="num">' + (x.score === '' ? '?' : C.fmtScore(x.score)) + '</td></tr>';
@@ -698,6 +702,23 @@
       '<button type="button" class="linkish" data-act="close-ocr">読み取り結果を閉じる</button></div>' +
       '<img id="ocrPhoto" class="ocr-photo" src="' + o.photoUrl + '" alt="読み取った成績表" hidden></div>';
     box.innerHTML = html;
+  }
+
+  /** 写真で読めたが未登録だった人を、その場でユーザー登録する */
+  function ocrRegister(seatIdx) {
+    var o = state.ui.ocr;
+    var row = o && o.rows && o.rows[seatIdx];
+    if (!row || !row.col) return;
+    userForm(null, { nickname: row.col.name, teamId: row.team ? row.team.id : '' }, function (saved) {
+      var snap = readGameForm();
+      if (saved && saved.id) {
+        snap.seats[seatIdx].userId = saved.id;
+        row.match = { user: saved, exact: true };
+        row.reason = '';
+        row.teamMismatch = row.team && saved.teamId !== row.team.id;
+      }
+      state.ui.formSnapshot = snap;
+    });
   }
 
   function adminSchedule() {
@@ -806,9 +827,9 @@
     return html + '</div>';
   }
 
-  function userForm(u) {
+  function userForm(u, prefill, onSaved) {
     var isNew = !u;
-    u = u || { nickname: '', teamId: '', role: 'user', active: true };
+    u = u || Object.assign({ nickname: '', teamId: '', role: 'user', active: true }, prefill || {});
     var pw = isNew ? genPassword() : '';
     openModal('<form id="userForm" class="form">' +
       '<div class="card-title">' + (isNew ? 'ユーザー登録' : 'ユーザー編集') + '</div>' +
@@ -827,8 +848,9 @@
       e.preventDefault();
       var f = e.target;
       var payload = { id: u.id, nickname: f.nickname.value, teamId: f.teamId.value, role: f.role.value, active: f.active.checked, password: f.password.value.trim() };
-      call('saveUser', { user: payload }).then(function () {
+      call('saveUser', { user: payload }).then(function (saved) {
         closeModal();
+        if (onSaved) onSaved(saved);
         if (payload.password) {
           openModal('<div class="form"><div class="card-title">保存しました</div><p>本人に次の情報を伝えてください。</p>' +
             '<div class="cred">ニックネーム: <b>' + esc(payload.nickname) + '</b><br>パスワード: <b>' + esc(payload.password) + '</b></div>' +
@@ -913,6 +935,8 @@
     var me = state.data.me;
     openModal('<div class="form"><div class="card-title">' + esc(me.nickname) + '</div>' +
       '<p class="small muted">' + esc(me.teamId ? teamName(me.teamId) : 'チーム未所属') + (me.role === 'admin' ? ' ・ 管理者' : '') + '</p>' +
+      (me.role === 'admin' ? '<p class="small muted">接続先サーバー: ' + esc(state.data.serverVersion || '古い版(バージョン表示なし)') +
+        '<br><span style="overflow-wrap:anywhere">' + esc(cfg.API_URL || 'デモモード') + '</span></p>' : '') +
       '<form id="pwForm"><label>現在のパスワード<input type="password" name="old" autocomplete="current-password" required></label>' +
       '<label>新しいパスワード(6文字以上)<input type="password" name="nw" autocomplete="new-password" required minlength="6"></label>' +
       '<button class="btn block" type="submit">パスワードを変更</button></form>' +
@@ -930,8 +954,16 @@
     if (r.name === 'admin' && (r.a || 'input') === 'input') {
       var f = document.getElementById('gameForm');
       var g = state.ui.editGame;
+      var snap = state.ui.formSnapshot;
+      state.ui.formSnapshot = null;
+      if (snap && !g) {
+        f.stage.value = snap.stage; f.date.value = snap.date; f.note.value = snap.note;
+        ['table', 'round'].forEach(function (k) {
+          var rb = f.querySelector('[name=' + k + '][value="' + snap[k] + '"]'); if (rb) rb.checked = true;
+        });
+      }
       var draw = function (keep) {
-        var seats = keep ? readGameForm().seats : (g ? g.seats : []);
+        var seats = keep ? readGameForm().seats : (snap && !g ? snap.seats : (g ? g.seats : []));
         document.getElementById('seatRows').innerHTML = seatRowsHtml(f.stage.value, seats);
         updatePreview();
       };
@@ -1015,6 +1047,7 @@
         ask('ログアウトしますか？', logout, 'ログアウト');
         break;
       case 'apply-ocr': applyOcr(); break;
+      case 'ocr-register': ocrRegister(Number(el.dataset.i)); break;
       case 'close-ocr': state.ui.ocr = null; document.getElementById('ocrResult').innerHTML = ''; break;
       case 'toggle-ocr-photo': { var ph = document.getElementById('ocrPhoto'); if (ph) ph.hidden = !ph.hidden; break; }
       case 'close-modal': closeModal(); break;

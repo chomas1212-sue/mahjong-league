@@ -208,7 +208,7 @@
             var t = self.teams.filter(function (x) { return x.id === tid; })[0];
             var mem = self.users.filter(function (u) { return u.teamId === tid; });
             var nm = mem[gi % mem.length].nickname;
-            return { team: t.name, name: gi === 0 && ci === 0 ? kata(nm) : nm, seat: seatOrder[gi][ci], score: sc[gi][ci] };
+            return { team: t.name, name: gi === 0 && ci === 0 ? kata(nm) : (gi === 0 && ci === 1 ? 'もりもと' : nm), seat: seatOrder[gi][ci], score: sc[gi][ci] };
           }) };
         });
         return new Promise(function (r) { setTimeout(r, 1200); }).then(function () {

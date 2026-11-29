@@ -227,3 +227,4 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 13
 .team-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: -6px 0 12px; }
 .seg a, .seg button { min-width: 0; }
 .warn { overflow-wrap: anywhere; word-break: break-word; }
+.mini-btn { margin-top: 3px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--felt-2); background: #f1f7f3; color: var(--felt); font-size: 12px; font-weight: 700; cursor: pointer; }
