@@ -25,7 +25,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   padding: calc(10px + env(safe-area-inset-top)) 14px 10px; background: var(--felt); color: #fff; }
 .topbar .title { flex: 1; min-width: 0; }
 .topbar .league { font-weight: 700; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.topbar .sub { font-size: 12px; opacity: .85; }
+.topbar .sub { font-size: 12px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .stage-badge { color: var(--gold); font-weight: 700; }
 .demo-badge { background: var(--gold); color: var(--felt); border-radius: 4px; padding: 0 5px; font-weight: 700; }
 .icon-btn { width: 38px; height: 38px; border-radius: 50%; border: 0; background: var(--felt-2); color: #fff; font-size: 17px; font-weight: 700; }
@@ -173,3 +173,40 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 13
   #modal { align-items: center; }
   .sheet { border-radius: 18px; }
 }
+
+/* 卓の選択 */
+.table-pick { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.table-pick > span { font-size: 13px; font-weight: 600; color: var(--muted); width: 34px; }
+.tp { flex: 1; margin: 0 !important; }
+.tp input { position: absolute; opacity: 0; pointer-events: none; }
+.tp span { display: block; text-align: center; padding: 10px; border: 1px solid #d5d1c4; border-radius: 10px; background: #fff; font-weight: 700; color: var(--muted); }
+.tp input:checked + span { background: var(--felt); border-color: var(--felt); color: #fff; }
+.tp input:focus-visible + span { outline: 2px solid var(--gold); }
+
+/* ヘッダーのログアウト */
+.logout-btn { height: 34px; padding: 0 10px; border-radius: 17px; border: 1px solid rgba(255,255,255,.35); background: transparent; color: #fff; font-size: 12px; font-weight: 700; white-space: nowrap; }
+
+/* 写真読み取り */
+.photo-btn { display: flex !important; align-items: center; justify-content: center; gap: 6px; padding: 12px; margin-bottom: 12px !important;
+  border: 2px dashed var(--felt-2); border-radius: 12px; color: var(--felt) !important; font-size: 15px !important; font-weight: 700; background: #f1f7f3; cursor: pointer; }
+.photo-btn input { display: none; }
+.ocr-wait { display: flex; align-items: center; gap: 10px; padding: 12px; background: #f1f7f3; border-radius: 10px; margin-bottom: 12px; font-size: 14px; }
+.spinner.small { width: 20px; height: 20px; border-width: 3px; }
+.ocr-box { background: #f8f6ee; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; }
+.ocr-title { font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+.ocr-pick { margin-top: 6px; white-space: normal; text-align: left; }
+.gt.ocr td { padding: 5px 4px; font-size: 13px; }
+.linkish { background: none; border: 0; color: var(--felt); font-weight: 700; padding: 6px 0; text-decoration: underline; cursor: pointer; }
+.ocr-photo { display: block; width: 100%; border-radius: 8px; margin-top: 6px; }
+.ocr-photo[hidden] { display: none; }
+.ocr-tabs { display: flex; gap: 6px; margin: 4px 0 8px; }
+.ocr-tabs button { flex: 1; padding: 8px 4px; border-radius: 8px; border: 1px solid var(--line); background: #fff; font-size: 13px; font-weight: 700; color: var(--muted); }
+.ocr-tabs button.on { background: var(--felt); color: #fff; border-color: var(--felt); }
+.ocr-tabs button.done { color: var(--plus); }
+.ocr-tabs button.on.done { color: #fff; }
+.gt.ocr .ocr-head td { font-size: 11px; color: var(--muted); font-weight: 700; }
+.ocr-done { padding: 14px; text-align: center; font-weight: 700; color: var(--plus); }
+.ocr-foot { display: flex; justify-content: space-between; }
+.row2 { display: grid; grid-template-columns: 1fr 1.2fr; gap: 8px; }
+.row2 select, .row2 input { padding-left: 8px; padding-right: 6px; }
+.ocr-apply { margin: 6px 0 4px; }

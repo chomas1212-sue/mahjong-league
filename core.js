@@ -116,6 +116,7 @@
     if (a.date !== b.date) return a.date < b.date ? -1 : 1;
     var sa = STAGES.indexOf(a.stage), sb = STAGES.indexOf(b.stage);
     if (sa !== sb) return sa - sb;
+    if ((a.table || '') !== (b.table || '')) return (a.table || '') < (b.table || '') ? -1 : 1;
     var ra = a.round === '' ? 0 : Number(a.round), rb = b.round === '' ? 0 : Number(b.round);
     if (ra !== rb) return ra - rb;
     return String(a.createdAt || a.id) < String(b.createdAt || b.id) ? -1 : 1;
@@ -138,6 +139,65 @@
     return (x < 0 ? '▲' : '+') + s;
   }
 
+  /** 名前の表記ゆれを吸収する(全角半角・カタカナ/ひらがな・空白・記号) */
+  function normName(s) {
+    s = String(s || '');
+    if (s.normalize) s = s.normalize('NFKC');
+    s = s.toLowerCase().replace(/[\s・.。、,'"`ー\-_]/g, '');
+    return s.replace(/[\u30a1-\u30f6]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0x60); });
+  }
+  function editDistance(a, b) {
+    var d = [], i, j;
+    for (i = 0; i <= a.length; i++) { d[i] = [i]; }
+    for (j = 0; j <= b.length; j++) d[0][j] = j;
+    for (i = 1; i <= a.length; i++) for (j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    return d[a.length][b.length];
+  }
+  /** 読み取った名前に最も近いユーザーを返す。{user, exact} または null */
+  function matchUser(name, users) {
+    var n = normName(name);
+    if (!n) return null;
+    var best = null, bestD = Infinity;
+    users.forEach(function (u) {
+      var m = normName(u.nickname);
+      var d = m === n ? 0 : editDistance(n, m);
+      if (d > 0 && (m.indexOf(n) >= 0 || n.indexOf(m) >= 0)) d = Math.min(d, 0.5);
+      if (d < bestD) { bestD = d; best = u; }
+    });
+    if (!best) return null;
+    // 短い名前の取り違えを防ぐため、3文字以下は完全一致か部分一致のみ
+    var limit = Math.floor(Math.max(n.length, normName(best.nickname).length) / 4);
+    if (bestD === 0.5) limit = Math.max(limit, 0.5);
+    if (bestD > limit) return null;
+    return { user: best, exact: bestD === 0 };
+  }
+
+  /**
+   * 成績表の得点(100点単位で書かれている想定)を持ち点に直す。
+   * 合計が持ち点×4÷100 なら100倍、持ち点×4 ならそのまま、それ以外は数字の大きさで判断。
+   */
+  function sheetScores(raw, startScore) {
+    var nums = raw.map(function (x) { return (x === '' || x === null || x === undefined || isNaN(x)) ? null : Number(x); });
+    var valid = nums.filter(function (x) { return x !== null; });
+    var sum = valid.reduce(function (a, b) { return a + b; }, 0);
+    var full = startScore * 4;
+    var x100;
+    if (valid.length === 4 && sum === full / 100) x100 = true;
+    else if (valid.length === 4 && sum === full) x100 = false;
+    else x100 = valid.every(function (x) { return Math.abs(x) < 2000; });
+    return nums.map(function (x) { return x === null ? '' : (x100 ? x * 100 : x); });
+  }
+
+  /** 「A卓 ・ 第1試合」のような試合の表示名 */
+  function gameLabel(g) {
+    var parts = [];
+    if (g.table) parts.push(g.table + '卓');
+    if (g.round !== '' && g.round != null) parts.push('第' + g.round + '試合');
+    return parts.join(' ・ ');
+  }
+
   function fmtScore(x) { return Number(x).toLocaleString('ja-JP'); }
   function pct(x) { return (x * 100).toFixed(1) + '%'; }
 
@@ -145,7 +205,7 @@
     STAGES: STAGES, STAGE_LABEL: STAGE_LABEL, SEAT_LABEL: SEAT_LABEL,
     parseUma: parseUma, calcGame: calcGame, computeStandings: computeStandings,
     playerStats: playerStats, playerRanking: playerRanking, cmpGame: cmpGame,
-    fmtPt: fmtPt, fmtScore: fmtScore, pct: pct
+    gameLabel: gameLabel, matchUser: matchUser, sheetScores: sheetScores, normName: normName, fmtPt: fmtPt, fmtScore: fmtScore, pct: pct
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.Core = api;

@@ -67,7 +67,7 @@
       }
       return s;
     };
-    var makeGame = function (stage, teamIds, dateIdx, round) {
+    var makeGame = function (stage, teamIds, dateIdx, round, table) {
       var ts = teamIds.slice().sort(function () { return rand() - 0.5; }).slice(0, 4);
       var seats = ts.map(function (tid) {
         var members = self.users.filter(function (u) { return u.teamId === tid; });
@@ -77,12 +77,12 @@
       seats.forEach(function (s, i) { s.score = sc[i]; });
       var d = new Date(2026, 8, 15 + dateIdx);
       var date = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-      self._saveGame({ id: '', stage: stage, date: date, round: round, note: '', seats: seats }, 'u0', true);
+      self._saveGame({ id: '', stage: stage, date: date, round: round, table: table, note: '', seats: seats }, 'u0', true);
     };
     var allTeams = this.teams.map(function (t) { return t.id; });
-    for (var i = 0; i < 60; i++) makeGame('regular', allTeams, Math.floor(i / 2) * 2, (i % 2) + 1);
+    for (var i = 0; i < 60; i++) makeGame('regular', allTeams, Math.floor(i / 4) * 2, Math.floor(i / 2) % 2 + 1, i % 2 ? 'B' : 'A');
     var st = Core.computeStandings(this.games, this.teams, this.settings);
-    for (var j = 0; j < 8; j++) makeGame('semi', st.semiTeamIds, 70 + Math.floor(j / 2) * 2, (j % 2) + 1);
+    for (var j = 0; j < 8; j++) makeGame('semi', st.semiTeamIds, 70 + Math.floor(j / 2) * 2, (j % 2) + 1, 'A');
   }
 
   function err(msg) { return Promise.reject(new Error(msg)); }
@@ -100,6 +100,7 @@
     var self = this, settings = this.settings;
     if (!input.seats || input.seats.length !== 4) throw new Error('4人分の結果を入力してください');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(input.date || ''))) throw new Error('日付を入力してください');
+    if (['A', 'B'].indexOf(String(input.table || '')) < 0) throw new Error('卓(A/B)を選んでください');
     var ids = [], teamIds = [], scores = [];
     input.seats.forEach(function (s, i) {
       var u = self.users.filter(function (x) { return x.id === s.userId; })[0];
@@ -131,6 +132,7 @@
     g.stage = input.stage; g.date = input.date;
     g.round = input.round === '' || input.round == null ? '' : Number(input.round);
     g.note = String(input.note || '');
+    g.table = String(input.table);
     g.seats = ids.map(function (id, i) { return { seat: i, userId: id, teamId: teamIds[i], score: scores[i], rank: res[i].rank, point: res[i].point }; });
     g.updatedAt = new Date().toISOString(); g.updatedBy = meId;
     if (!existing) this.games.push(g);
@@ -159,6 +161,25 @@
         me.password = p.newPassword; return true;
       }
       if (me.role !== 'admin') throw new Error('管理者権限が必要です');
+      if (action === 'readScoreImage') {
+        // デモでは画像を送らず、出場できるチームのメンバーで固定の読み取り結果を作る
+        var st = Core.computeStandings(self.games, self.teams, self.settings);
+        var ids = (self.settings.stage === 'regular' ? self.teams.map(function (t) { return t.id; }) : self.settings.stage === 'semi' ? st.semiTeamIds : st.finalTeamIds).slice(0, 4);
+        var kata = function (s) { return s.replace(/[\u3041-\u3096]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) + 0x60); }); };
+        var sc = [[452, 318, 171, 59], [286, 391, -12, 335], [254, 223, 300, 223]];
+        var seatOrder = [['東', '南', '西', '北'], ['南', '西', '北', '東'], ['西', '北', '東', '南']];
+        var games = [0, 1, 2].map(function (gi) {
+          return { round: gi + 1, columns: ids.map(function (tid, ci) {
+            var t = self.teams.filter(function (x) { return x.id === tid; })[0];
+            var mem = self.users.filter(function (u) { return u.teamId === tid; });
+            var nm = mem[gi % mem.length].nickname;
+            return { team: t.name, name: gi === 0 && ci === 0 ? kata(nm) : nm, seat: seatOrder[gi][ci], score: sc[gi][ci] };
+          }) };
+        });
+        return new Promise(function (r) { setTimeout(r, 1200); }).then(function () {
+          return { model: 'demo', table: 'B', note: 'デモのため、写真の内容に関係なく固定の結果を表示しています。', games: games };
+        });
+      }
       switch (action) {
         case 'saveGame': return self._saveGame(p.game, me.id, false);
         case 'deleteGame': self.games = self.games.filter(function (g) { return g.id !== p.id; }); return true;

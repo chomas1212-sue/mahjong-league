@@ -156,6 +156,7 @@
       (api.demo ? ' ・ <span class="demo-badge">デモ</span>' : '') + '</div></div>' +
       '<button class="icon-btn" data-act="refresh" aria-label="更新">⟳</button>' +
       '<button class="icon-btn" data-act="account" aria-label="アカウント">' + esc(state.data.me.nickname.slice(0, 1)) + '</button>' +
+      '<button class="logout-btn" data-act="logout-ask">ログアウト</button>' +
       '</header>' +
       '<main class="content">' + body + '</main>' +
       '<nav class="bottomnav">' + nav.map(function (n) {
@@ -230,7 +231,7 @@
     var teamGames = games.filter(function (g) { return g.seats.some(function (s) { return s.teamId === id; }); });
     var rows = members.map(function (u) {
       var sub = teamGames.map(function (g) {
-        return { stage: g.stage, date: g.date, round: g.round, id: g.id, seats: g.seats.filter(function (s) { return s.teamId === id; }) };
+        return { stage: g.stage, date: g.date, round: g.round, table: g.table, id: g.id, seats: g.seats.filter(function (s) { return s.teamId === id; }) };
       });
       return { user: u, stats: C.playerStats(u.id, sub, stage) };
     }).sort(function (a, b) { return b.stats.pt - a.stats.pt; });
@@ -339,7 +340,7 @@
     var open = state.ui.openGame === g.id;
     var head = '<div class="row clickable" data-act="toggle-game" data-id="' + g.id + '">' +
       '<div class="rank-badge r' + mySeat.rank + '">' + mySeat.rank + '</div>' +
-      '<div class="grow"><div class="name">' + esc(g.date) + (g.round !== '' ? ' 第' + g.round + '試合' : '') + '</div>' +
+      '<div class="grow"><div class="name">' + esc(g.date) + (C.gameLabel(g) ? ' ' + esc(C.gameLabel(g)) : '') + '</div>' +
       '<div class="small muted">' + C.STAGE_LABEL[g.stage] + ' ・ ' + C.SEAT_LABEL[mySeat.seat] + '家 ・ ' + C.fmtScore(mySeat.score) + '点</div></div>' +
       '<div class="pt ' + ptClass(mySeat.point) + '">' + C.fmtPt(mySeat.point) + '</div></div>';
     return head + (open ? '<div class="game-detail">' + gameTable(g, mySeat.userId) + '</div>' : '');
@@ -372,7 +373,7 @@
     games.slice(0, limit).forEach(function (g) {
       if (g.date !== lastDate) { html += '<div class="section-title">' + esc(g.date) + '</div>'; lastDate = g.date; }
       html += '<div class="card game-card"><div class="gc-head">' + C.STAGE_LABEL[g.stage] +
-        (g.round !== '' ? ' ・ 第' + g.round + '試合' : '') + (g.note ? ' ・ ' + esc(g.note) : '') +
+        (C.gameLabel(g) ? ' ・ ' + esc(C.gameLabel(g)) : '') + (g.note ? ' ・ ' + esc(g.note) : '') +
         (isAdmin() ? '<span class="gc-actions"><a href="#/admin/input/' + g.id + '">編集</a><button data-act="del-game" data-id="' + g.id + '">削除</button></span>' : '') +
         '</div>' + gameTable(g, state.data.me.id) + '</div>';
     });
@@ -395,24 +396,42 @@
   function adminInput(editId) {
     var d = state.data, s = d.settings;
     var g = editId ? d.games.filter(function (x) { return x.id === editId; })[0] : null;
-    var stage = g ? g.stage : curStage();
+    var def = state.ui.formDef || {};
+    var stage = g ? g.stage : (def.stage || curStage());
     var html = '<form id="gameForm" class="card form">' +
       '<div class="card-title">' + (g ? '試合結果の編集' : '試合結果の入力') + '</div>' +
-      '<div class="row3">' +
+
+      '<div class="row2">' +
       '<label>ステージ<select name="stage">' + C.STAGES.map(function (x) {
         return '<option value="' + x + '"' + (x === stage ? ' selected' : '') + '>' + C.STAGE_LABEL[x] + '</option>';
       }).join('') + '</select></label>' +
-      '<label>日付<input type="date" name="date" value="' + esc(g ? g.date : today()) + '" required></label>' +
-      '<label>試合番号<input name="round" inputmode="numeric" placeholder="例: 1" value="' + esc(g ? g.round : '') + '"></label>' +
-      '</div><div id="seatRows"></div>' +
+      '<label>日付<input type="date" name="date" value="' + esc(g ? g.date : (def.date || today())) + '" required></label>' +
+      '</div>' +
+      pickRow('卓', 'table', ['A', 'B'], function (t) { return t + '卓'; }, g ? g.table : (def.table || 'A')) +
+      pickRow('試合', 'round', roundOptions(g), function (n) { return '第' + n + '試合'; }, String(g ? g.round : (def.round || '1'))) +
+      (g ? '' : '<label class="photo-btn"><input type="file" id="ocrFile" accept="image/*">📷 写真から選択中の卓・試合を読み取る</label>' +
+      '<div id="ocrResult"></div>') +
+      '<div id="seatRows"></div>' +
       '<div id="calcPreview" class="preview"></div>' +
       '<label>メモ(任意)<input name="note" maxlength="100" value="' + esc(g ? g.note : '') + '"></label>' +
       '<div class="actions">' + (g ? '<a class="btn" href="#/games">キャンセル</a>' : '') +
       '<button class="btn primary" type="submit">' + (g ? '更新する' : '登録する') + '</button></div>' +
-      '<p class="small muted">点数は終局時の持ち点(供託はトップに加算)を100点単位で入力。合計 ' + C.fmtScore(s.startScore * 4) + ' 点になる必要があります。</p>' +
+      '<p class="small muted">点数は終局時の持ち点(供託はトップに加算)を「45200」のように入力。合計 ' + C.fmtScore(s.startScore * 4) + ' 点になる必要があります。</p>' +
       '</form>';
     state.ui.editGame = g ? JSON.parse(JSON.stringify(g)) : null;
     return html;
+  }
+
+  var ROUNDS = ['1', '2', '3'];
+  function roundOptions(g) {
+    var list = ROUNDS.slice();
+    if (g && g.round !== '' && list.indexOf(String(g.round)) < 0) list.push(String(g.round));
+    return list;
+  }
+  function pickRow(label, name, values, text, cur) {
+    return '<div class="table-pick"><span>' + label + '</span>' + values.map(function (v) {
+      return '<label class="tp"><input type="radio" name="' + name + '" value="' + esc(v) + '"' + (String(cur) === String(v) ? ' checked' : '') + '><span>' + esc(text(v)) + '</span></label>';
+    }).join('') + '</div>';
   }
 
   function seatRowsHtml(stage, seats) {
@@ -443,7 +462,9 @@
       raw = raw.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); });
       return { userId: f['u' + i].value, score: raw === '' || raw === '-' ? '' : Number(raw) };
     });
-    return { stage: f.stage.value, date: f.date.value, round: f.round.value.trim(), note: f.note.value.trim(), seats: seats };
+    var tb = f.querySelector('[name=table]:checked');
+    var rd = f.querySelector('[name=round]:checked');
+    return { stage: f.stage.value, date: f.date.value, round: rd ? rd.value : '', table: tb ? tb.value : '', note: f.note.value.trim(), seats: seats };
   }
 
   function updatePreview() {
@@ -472,6 +493,149 @@
     }
     if (warn.length) html += '<div class="warn">⚠ ' + warn.map(esc).join('<br>⚠ ') + '</div>';
     document.getElementById('calcPreview').innerHTML = html;
+  }
+
+  // ---------- 成績表の写真読み取り ----------
+  var SEAT_INDEX = { '東': 0, '南': 1, '西': 2, '北': 3 };
+
+  function resizeImage(file, maxSide) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        var cv = document.createElement('canvas');
+        cv.width = Math.round(img.width * scale); cv.height = Math.round(img.height * scale);
+        cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+        resolve({ base64: cv.toDataURL('image/jpeg', 0.85).split(',')[1], url: url });
+      };
+      img.onerror = function () { reject(new Error('画像を開けませんでした。JPEG か PNG の写真を選んでください')); };
+      img.src = url;
+    });
+  }
+
+  function selectedTR() {
+    var f = document.getElementById('gameForm');
+    var tb = f && f.querySelector('[name=table]:checked'), rd = f && f.querySelector('[name=round]:checked');
+    return { table: tb ? tb.value : '', round: rd ? rd.value : '' };
+  }
+
+  function readPhoto(file) {
+    var box = document.getElementById('ocrResult');
+    box.innerHTML = '<div class="ocr-wait"><div class="spinner small"></div>読み取り中…(10〜20秒ほどかかります)</div>';
+    var photoUrl;
+    resizeImage(file, 2000).then(function (img) {
+      photoUrl = img.url;
+      return api.call('readScoreImage', { image: img.base64, mimeType: 'image/jpeg' }, state.token);
+    }).then(function (r) {
+      var games = (r.games || []).filter(function (x) { return x.columns && x.columns.length; });
+      if (!games.length) throw new Error('成績表から結果を読み取れませんでした。明るい場所で、用紙全体が入るように真上から撮り直してください');
+      r.games = games;
+      state.ui.ocr = { data: r, photoUrl: photoUrl, applied: null };
+      applyOcr();
+    }).catch(function (e) {
+      box.innerHTML = '<div class="warn">⚠ ' + esc(e.message) + '</div>';
+    });
+  }
+
+  /** 読み取り結果から、選択中の試合番号の試合を探す */
+  function findOcrGame(r, round) {
+    var n = Number(round);
+    var g = r.games.filter(function (x) { return Number(x.round) === n; })[0];
+    // 試合番号が読めなかった場合は、上から n 番目を使う
+    if (!g && r.games.every(function (x) { return !x.round; })) g = r.games[n - 1];
+    return g || null;
+  }
+
+  function matchTeam(name) {
+    var n = C.normName(name);
+    if (!n) return null;
+    var exact = state.data.teams.filter(function (t) { return C.normName(t.name) === n; })[0];
+    if (exact) return exact;
+    var part = state.data.teams.filter(function (t) { var m = C.normName(t.name); return m.indexOf(n) >= 0 || n.indexOf(m) >= 0; });
+    if (part.length === 1) return part[0];
+    var m = C.matchUser(name, state.data.teams.map(function (t) { return { id: t.id, nickname: t.name }; }));
+    return m ? teamById(m.user.id) : null;
+  }
+
+  /** 選択中の卓・試合番号の試合だけを入力欄に反映する */
+  function applyOcr() {
+    var o = state.ui.ocr, f = document.getElementById('gameForm');
+    if (!o || !f) return;
+    var sel = selectedTR();
+    var r = o.data, game = findOcrGame(r, sel.round);
+    o.applied = { table: sel.table, round: sel.round };
+    o.rows = null;
+    if (!game) { renderOcr(); return; }
+    var bySeat = [null, null, null, null], rest = [];
+    game.columns.slice(0, 4).forEach(function (c) {
+      c = Object.assign({}, c);
+      var idx = SEAT_INDEX[c.seat];
+      if (idx !== undefined && !bySeat[idx]) bySeat[idx] = c; else rest.push(c);
+    });
+    for (var k = 0; k < 4; k++) if (!bySeat[k] && rest.length) { bySeat[k] = rest.shift(); bySeat[k].seatGuessed = true; }
+    var scores = C.sheetScores(bySeat.map(function (c) { return c ? c.score : ''; }), state.data.settings.startScore);
+
+    var used = {};
+    o.rows = bySeat.map(function (c, idx) {
+      var selEl = f['u' + idx];
+      f['s' + idx].value = scores[idx];
+      if (!c) { selEl.value = ''; return { seat: idx, missing: true }; }
+      var allowedIds = Array.prototype.map.call(selEl.options, function (op) { return op.value; }).filter(Boolean);
+      var team = matchTeam(c.team);
+      var pool = state.data.users.filter(function (u) { return allowedIds.indexOf(u.id) >= 0 && !used[u.id]; });
+      var inTeam = team ? pool.filter(function (u) { return u.teamId === team.id; }) : [];
+      var m = (inTeam.length ? C.matchUser(c.name, inTeam) : null) || C.matchUser(c.name, pool);
+      var reason = '';
+      if (m) { selEl.value = m.user.id; used[m.user.id] = true; }
+      else {
+        selEl.value = '';
+        var other = C.matchUser(c.name, state.data.users);
+        reason = other && allowedIds.indexOf(other.user.id) < 0 && other.user.active ? esc(other.user.nickname) + 'はこのステージに出場できません'
+          : other && used[other.user.id] ? '別の席と重複しています' : '該当なし';
+      }
+      return { seat: idx, col: c, team: team, match: m, reason: reason, teamMismatch: m && team && m.user.teamId !== team.id, score: scores[idx] };
+    });
+    renderOcr();
+    updatePreview();
+  }
+
+  function renderOcr() {
+    var box = document.getElementById('ocrResult');
+    var o = state.ui.ocr;
+    if (!box || !o) return;
+    var r = o.data, sel = selectedTR();
+    var label = sel.table + '卓 ・ 第' + sel.round + '試合';
+    var isApplied = o.applied && o.applied.table === sel.table && o.applied.round === sel.round;
+    var found = r.games.map(function (g) { return g.round ? '第' + g.round + '試合' : '?'; }).join('・');
+    var html = '<div class="ocr-box"><div class="ocr-title">読み取った成績表：' + (r.table ? esc(r.table) + '卓' : '卓は読み取れず') + '(' + found + ')</div>';
+    if (r.table && sel.table && r.table !== sel.table) {
+      html += '<div class="warn">⚠ 用紙は' + esc(r.table) + '卓と読み取りました。選択中は' + esc(sel.table) + '卓です。卓の選択を確認してください</div>';
+    }
+    if (!isApplied) {
+      html += '<button type="button" class="btn block primary ocr-apply" data-act="apply-ocr">この写真から「' + esc(label) + '」を反映</button>';
+    } else if (!o.rows) {
+      html += '<div class="warn">⚠ 写真に第' + esc(sel.round) + '試合が見つかりませんでした</div>';
+    } else {
+      html += '<div class="small"><b>' + esc(label) + '</b> を入力欄に反映しました</div>' +
+        '<table class="gt ocr"><tr class="ocr-head"><td>席</td><td>チーム / 用紙の名前</td><td>→ 選手</td><td class="num">点数</td></tr>' +
+        o.rows.map(function (x) {
+          if (x.missing) return '<tr><td>' + C.SEAT_LABEL[x.seat] + '</td><td colspan="3" class="minus">読み取れませんでした</td></tr>';
+          var who = x.match ? esc(x.match.user.nickname) + (x.match.exact ? '' : ' <span class="tag">推定</span>') +
+            (x.teamMismatch ? ' <span class="tag off">チーム違い</span>' : '')
+            : '<span class="minus">' + x.reason + '・選んでください</span>';
+          return '<tr><td>' + C.SEAT_LABEL[x.seat] + (x.col.seatGuessed ? '<span class="minus">?</span>' : '') + '</td>' +
+            '<td><div class="small muted">' + esc(x.team ? x.team.name : (x.col.team || '?')) + '</div>' + esc(x.col.name) + '</td>' +
+            '<td>' + who + '</td><td class="num">' + (x.score === '' ? '?' : C.fmtScore(x.score)) + '</td></tr>';
+        }).join('') + '</table>' +
+        (o.rows.some(function (x) { return x.col && x.col.seatGuessed; }) ? '<div class="warn">⚠ 席が読み取れなかった人がいます(?印)。席を確認してください</div>' : '') +
+        '<div class="small muted">写真と見比べて確認し、問題なければ下の「登録する」を押してください。</div>';
+    }
+    html += (r.note ? '<div class="small muted">メモ: ' + esc(r.note) + '</div>' : '') +
+      '<div class="ocr-foot"><button type="button" class="linkish" data-act="toggle-ocr-photo">写真を表示/非表示</button>' +
+      '<button type="button" class="linkish" data-act="close-ocr">読み取り結果を閉じる</button></div>' +
+      '<img id="ocrPhoto" class="ocr-photo" src="' + o.photoUrl + '" alt="読み取った成績表" hidden></div>';
+    box.innerHTML = html;
   }
 
   function adminUsers() {
@@ -597,10 +761,10 @@
     $modal.innerHTML = '<div class="sheet">' + html + '</div>';
     $modal.hidden = false;
   }
-  function ask(msg, onYes) {
+  function ask(msg, onYes, yesLabel) {
     state.ui.askFn = onYes;
     openModal('<div class="form"><div class="card-title">確認</div><p>' + esc(msg) + '</p>' +
-      '<div class="actions"><button class="btn" data-act="close-modal">キャンセル</button><button class="btn danger" data-act="ask-yes">削除する</button></div></div>');
+      '<div class="actions"><button class="btn" data-act="close-modal">キャンセル</button><button class="btn danger" data-act="ask-yes">' + esc(yesLabel || '削除する') + '</button></div></div>');
   }
   function closeModal() { $modal.hidden = true; $modal.innerHTML = ''; }
 
@@ -632,6 +796,19 @@
       };
       draw(false);
       f.stage.addEventListener('change', function () { draw(true); });
+      var ocrFile = document.getElementById('ocrFile');
+      if (ocrFile) {
+        ocrFile.addEventListener('change', function (e) {
+          var file = e.target.files && e.target.files[0];
+          e.target.value = '';
+          if (file) readPhoto(file);
+        });
+        if (state.ui.ocr) renderOcr();
+        // 卓・試合番号を切り替えたら、反映ボタンの表示を更新する(自動では反映しない)
+        f.addEventListener('change', function (e) {
+          if (e.target.name === 'table' || e.target.name === 'round') renderOcr();
+        });
+      }
       f.addEventListener('input', updatePreview);
       f.addEventListener('change', updatePreview);
       f.addEventListener('submit', function (e) {
@@ -642,11 +819,12 @@
           toast(g ? '更新しました' : '登録しました');
           if (g) location.hash = '#/games';
           else {
-            state.ui.editGame = null;
-            [0, 1, 2, 3].forEach(function (i) { f['s' + i].value = ''; f['u' + i].value = ''; });
-            f.note.value = '';
-            if (f.round.value && /^\d+$/.test(f.round.value)) f.round.value = Number(f.round.value) + 1;
-            updatePreview();
+            // 次の入力に引き継ぐ値
+            // 卓はそのまま、試合番号は次へ(第3試合の次は第1試合)
+            var nr = ROUNDS.indexOf(String(v.round));
+            state.ui.formDef = { stage: v.stage, date: v.date, table: v.table,
+              round: nr >= 0 ? ROUNDS[(nr + 1) % ROUNDS.length] : '1' };
+            if (state.ui.ocr) state.ui.ocr.applied = null;
           }
           return refresh(false);
         }).catch(function () {});
@@ -692,6 +870,12 @@
       case 'refresh': refresh(true).then(function () { toast('最新の状態にしました'); }).catch(function () {}); break;
       case 'account': accountMenu(); break;
       case 'logout': call('logout', {}).catch(function () {}).then(logoutLocal); break;
+      case 'logout-ask':
+        ask('ログアウトしますか？', function () { call('logout', {}).catch(function () {}).then(logoutLocal); }, 'ログアウト');
+        break;
+      case 'apply-ocr': applyOcr(); break;
+      case 'close-ocr': state.ui.ocr = null; document.getElementById('ocrResult').innerHTML = ''; break;
+      case 'toggle-ocr-photo': { var ph = document.getElementById('ocrPhoto'); if (ph) ph.hidden = !ph.hidden; break; }
       case 'close-modal': closeModal(); break;
       case 'setui': state.ui[el.dataset.key] = el.dataset.val; render(); break;
       case 'toggle-game': state.ui.openGame = state.ui.openGame === el.dataset.id ? null : el.dataset.id; render(); break;
