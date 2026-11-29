@@ -1,7 +1,7 @@
 // アプリ本体をキャッシュしてオフラインでも起動できるようにする
 // ファイルを更新したら VERSION を上げてください
-var VERSION = 'mjl-v6';
-var FILES = ['./', 'index.html', 'style.css?v=6', 'config.js?v=6', 'core.js?v=6', 'api.js?v=6', 'app.js?v=6',
+var VERSION = 'mjl-v7';
+var FILES = ['./', 'index.html', 'style.css?v=7', 'config.js?v=7', 'core.js?v=7', 'api.js?v=7', 'app.js?v=7',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
 self.addEventListener('install', function (e) {

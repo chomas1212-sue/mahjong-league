@@ -210,3 +210,19 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 13
 .row2 { display: grid; grid-template-columns: 1fr 1.2fr; gap: 8px; }
 .row2 select, .row2 input { padding-left: 8px; padding-right: 6px; }
 .ocr-apply { margin: 6px 0 4px; }
+
+/* 試合予定 */
+.sch-item { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+.sch-item:last-child { border-bottom: 0; }
+.sch-item.clickable { cursor: pointer; }
+.sch-item.past { opacity: .55; }
+.sch-date { width: 62px; flex: none; text-align: center; }
+.sch-date .d { font-weight: 800; font-size: 15px; }
+.sch-date .t { font-size: 12px; color: var(--muted); }
+.sch-head { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+.sch-teams { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 10px; }
+.sch-team { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sch-team.mine { font-weight: 800; color: var(--felt); }
+.sch-month { background: #f4f2ea; font-size: 12px; font-weight: 700; color: var(--muted); padding: 6px 14px; }
+.team-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: -6px 0 12px; }
+.seg a, .seg button { min-width: 0; }

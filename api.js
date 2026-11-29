@@ -81,6 +81,19 @@
     };
     var allTeams = this.teams.map(function (t) { return t.id; });
     for (var i = 0; i < 60; i++) makeGame('regular', allTeams, Math.floor(i / 4) * 2, Math.floor(i / 2) % 2 + 1, i % 2 ? 'B' : 'A');
+    // 今月・来月の毎週金曜に A卓・B卓 の予定を入れる
+    this.schedule = [];
+    var now = new Date(), tids = this.teams.map(function (t) { return t.id; }), k = 0;
+    for (var d = new Date(now.getFullYear(), now.getMonth(), 1); d < new Date(now.getFullYear(), now.getMonth() + 2, 1); d.setDate(d.getDate() + 1)) {
+      if (d.getDay() !== 5) continue;
+      var ds = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      ['A', 'B'].forEach(function (tb, ti) {
+        var off = (k * 3 + ti * 4) % 10;
+        self.schedule.push({ id: 's' + (k * 2 + ti), date: ds, time: '19:00', table: tb, round: '', stage: 'semi',
+          teamIds: [0, 1, 2, 3].map(function (n) { return tids[(off + n) % 10]; }), note: '' });
+      });
+      k++;
+    }
     var st = Core.computeStandings(this.games, this.teams, this.settings);
     for (var j = 0; j < 8; j++) makeGame('semi', st.semiTeamIds, 70 + Math.floor(j / 2) * 2, (j % 2) + 1, 'A');
   }
@@ -94,6 +107,28 @@
     var u = this.users.filter(function (x) { return x.id === id; })[0];
     if (!u || !u.active) throw new Error('ログインしてください');
     return u;
+  };
+
+  DemoApi.prototype._normSchedule = function (input) {
+    var self = this;
+    var date = String(input.date || '').trim().replace(/\//g, '-');
+    var m = date.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (!m) throw new Error('日付は 2026-12-05 の形で入力してください');
+    date = m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+    var time = String(input.time || '').trim();
+    if (time && !/^\d{1,2}:\d{2}$/.test(time)) throw new Error('時刻は 19:00 の形で入力してください');
+    if (time) time = ('0' + time).slice(-5);
+    var table = String(input.table || '').trim().toUpperCase();
+    if (table && ['A', 'B'].indexOf(table) < 0) throw new Error('卓は A か B を入力してください');
+    var ids = (input.teamIds || []).map(function (x) { return String(x || '').trim(); }).filter(Boolean).map(function (x) {
+      var t = self.teams.filter(function (tt) { return tt.id === x || tt.name === x; })[0];
+      if (!t) throw new Error('チーム「' + x + '」が見つかりません');
+      return t.id;
+    });
+    if (ids.length < 2) throw new Error('チームを2つ以上選んでください');
+    if (new Set(ids).size !== ids.length) throw new Error('同じチームが重複しています');
+    var round = String(input.round == null ? '' : input.round).trim();
+    return { date: date, time: time, table: table, round: round === '' ? '' : Number(round), stage: input.stage || 'regular', teamIds: ids, note: String(input.note || '') };
   };
 
   DemoApi.prototype._saveGame = function (input, meId, skipQualCheck) {
@@ -153,7 +188,7 @@
       var me = self._me(token);
       if (action === 'logout') { delete self.sessions[token]; return true; }
       if (action === 'bootstrap') {
-        return clone({ me: pub(me), settings: self.settings, teams: self.teams, users: self.users.map(pub), games: self.games });
+        return clone({ me: pub(me), settings: self.settings, teams: self.teams, users: self.users.map(pub), games: self.games, schedule: self.schedule });
       }
       if (action === 'changePassword') {
         if (me.password !== p.oldPassword) throw new Error('現在のパスワードが違います');
@@ -182,6 +217,23 @@
       }
       switch (action) {
         case 'saveGame': return self._saveGame(p.game, me.id, false);
+        case 'saveSchedule': {
+          var it = self._normSchedule(p.item);
+          var ex2 = p.item.id ? self.schedule.filter(function (x) { return x.id === p.item.id; })[0] : null;
+          it.id = ex2 ? ex2.id : 's' + Date.now();
+          if (ex2) Object.assign(ex2, it); else self.schedule.push(it);
+          return clone(it);
+        }
+        case 'deleteSchedule': self.schedule = self.schedule.filter(function (x) { return x.id !== p.id; }); return true;
+        case 'bulkSchedule': {
+          var errs2 = [], add2 = [];
+          p.rows.forEach(function (r, i) {
+            try { var v = self._normSchedule(r); v.id = 's' + Date.now() + i; add2.push(v); } catch (e) { errs2.push((i + 1) + '行目: ' + e.message); }
+          });
+          if (errs2.length) throw new Error(errs2.slice(0, 10).join('\n'));
+          self.schedule = self.schedule.concat(add2);
+          return { created: add2.length };
+        }
         case 'deleteGame': self.games = self.games.filter(function (g) { return g.id !== p.id; }); return true;
         case 'saveUser': {
           var inp = p.user, nick = String(inp.nickname || '').trim();

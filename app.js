@@ -81,7 +81,10 @@
   }
 
   function refresh(showBusy) {
+    var tok = state.token;
     return call('bootstrap', {}, { silent: !showBusy }).then(function (d) {
+      // 通信中にログアウトした場合は、届いたデータで画面を描き直さない
+      if (!tok || state.token !== tok) return;
       state.data = d;
       store.set(KEY + 'cache', d);
       render();
@@ -89,10 +92,19 @@
   }
 
   function logoutLocal() {
-    state.token = null; state.data = null;
+    state.token = null; state.data = null; state.ui = {};
     store.del(KEY + 'token'); store.del(KEY + 'cache');
     closeModal();
+    busy(false);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { /* 無視 */ }
     renderLogin();
+  }
+
+  /** すぐにログイン画面へ戻し、サーバー側のセッション削除は裏で行う */
+  function logout() {
+    var tok = state.token;
+    logoutLocal();
+    if (tok) api.call('logout', {}, tok).catch(function () {});
   }
 
   // ---------- ログイン ----------
@@ -305,6 +317,7 @@
     html += '<div class="profile"><div class="avatar" style="background:' + esc(teamColor(u.teamId)) + '">' + esc(u.nickname.slice(0, 1)) + '</div>' +
       '<div><div class="name">' + esc(u.nickname) + (isMe ? ' <span class="small muted">(あなた)</span>' : '') + '</div>' +
       '<div class="small muted">' + (u.teamId ? '<a href="#/team/' + u.teamId + '">' + esc(teamName(u.teamId)) + '</a>' : 'チーム未所属') + '</div></div></div>';
+    if (isMe && u.teamId) html += mySchedule(u.teamId);
     html += stageTabs(stage, 'meStage', true);
     if (!s.games) {
       return html + '<div class="card empty">' + (stage === 'all' ? 'まだ対戦記録がありません' : 'このステージの対戦記録はありません') + '</div>';
@@ -334,6 +347,53 @@
     html += '</div>';
     return html;
   }
+  // ---------- 試合予定 ----------
+  var WEEK = ['日', '月', '火', '水', '木', '金', '土'];
+  function ymd(d) { return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+  function monthOf(offset) {
+    var n = new Date();
+    var d = new Date(n.getFullYear(), n.getMonth() + offset, 1);
+    return { key: d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'), label: (d.getMonth() + 1) + '月' };
+  }
+  function fmtDay(ds) {
+    var p = ds.split('-').map(Number);
+    var d = new Date(p[0], p[1] - 1, p[2]);
+    return p[1] + '/' + p[2] + '(' + WEEK[d.getDay()] + ')';
+  }
+  function sortSchedule(list) {
+    return list.slice().sort(function (a, b) {
+      return a.date < b.date ? -1 : a.date > b.date ? 1 : (a.time || '') < (b.time || '') ? -1 : (a.time || '') > (b.time || '') ? 1
+        : (a.table || '') < (b.table || '') ? -1 : (a.table || '') > (b.table || '') ? 1 : (Number(a.round) || 0) - (Number(b.round) || 0);
+    });
+  }
+  function scheduleItem(it, myTeam, admin) {
+    var past = it.date < ymd(new Date());
+    var label = C.gameLabel({ table: it.table, round: it.round });
+    return '<div class="sch-item' + (past ? ' past' : '') + (admin ? ' clickable' : '') + '"' + (admin ? ' data-act="edit-schedule" data-id="' + it.id + '"' : '') + '>' +
+      '<div class="sch-date"><div class="d">' + esc(fmtDay(it.date)) + '</div><div class="t">' + esc(it.time || '') + '</div></div>' +
+      '<div class="grow"><div class="sch-head">' + esc(label || '試合') +
+      (it.stage && it.stage !== 'regular' ? ' <span class="tag">' + esc(C.STAGE_LABEL[it.stage]) + '</span>' : '') +
+      (past ? ' <span class="tag">終了</span>' : '') + (it.note ? ' <span class="small muted">' + esc(it.note) + '</span>' : '') + '</div>' +
+      '<div class="sch-teams">' + it.teamIds.map(function (id) {
+        return '<span class="sch-team' + (id === myTeam ? ' mine' : '') + '"><span class="dot" style="background:' + esc(teamColor(id)) + '"></span>' + esc(teamName(id)) + '</span>';
+      }).join('') + '</div></div>' + (admin ? '<div class="chev">›</div>' : '') + '</div>';
+  }
+  function mySchedule(teamId) {
+    var tab = state.ui.schMonth || 0;
+    var months = [monthOf(0), monthOf(1)];
+    var m = months[tab];
+    var list = sortSchedule((state.data.schedule || []).filter(function (it) {
+      return it.teamIds.indexOf(teamId) >= 0 && it.date.slice(0, 7) === m.key;
+    }));
+    var html = '<div class="section-title">' + esc(teamName(teamId)) + 'の試合予定</div>' +
+      '<div class="seg">' + months.map(function (x, i) {
+        return '<button data-act="setui" data-key="schMonth" data-val="' + i + '" class="' + (tab === i ? 'on' : '') + '">' + (i === 0 ? '今月' : '来月') + '(' + x.label + ')</button>';
+      }).join('') + '</div><div class="card list">';
+    html += list.length ? list.map(function (it) { return scheduleItem(it, teamId, false); }).join('')
+      : '<div class="empty">' + m.label + 'の予定はありません</div>';
+    return html + '</div>';
+  }
+
   function stat(label, val) { return '<div class="stat"><div class="label">' + label + '</div><div class="val">' + val + '</div></div>'; }
 
   function gameRow(g, mySeat) {
@@ -383,11 +443,12 @@
 
   // ---------- 管理 ----------
   function viewAdmin(tab, arg) {
-    var tabs = [['input', '結果入力'], ['users', 'ユーザー'], ['teams', 'チーム'], ['settings', '設定']];
+    var tabs = [['input', '結果入力'], ['schedule', '予定'], ['users', 'ユーザー'], ['teams', 'チーム'], ['settings', '設定']];
     var html = '<div class="seg">' + tabs.map(function (t) {
       return '<a href="#/admin/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + '</a>';
     }).join('') + '</div>';
     if (tab === 'users') return html + adminUsers();
+    if (tab === 'schedule') return html + adminSchedule();
     if (tab === 'teams') return html + adminTeams();
     if (tab === 'settings') return html + adminSettings();
     return html + adminInput(arg);
@@ -638,6 +699,85 @@
     box.innerHTML = html;
   }
 
+  function adminSchedule() {
+    var today = ymd(new Date());
+    var all = sortSchedule(state.data.schedule || []);
+    var list = state.ui.schPast ? all : all.filter(function (it) { return it.date >= today; });
+    var html = '<div class="actions left"><button class="btn primary" data-act="edit-schedule" data-id="">＋ 予定を追加</button>' +
+      '<button class="btn" data-act="bulk-schedule">一括登録</button></div>' +
+      '<div class="meta">' + (state.ui.schPast ? '全' + all.length + '件' : '今日以降 ' + list.length + '件(全' + all.length + '件)') +
+      ' ・ <button class="linkish" data-act="toggle-past-schedule">' + (state.ui.schPast ? '今日以降だけ表示' : '過去の予定も表示') + '</button></div>';
+    if (!list.length) return html + '<div class="card empty">予定がありません</div>';
+    var lastMonth = null;
+    html += '<div class="card list">';
+    list.forEach(function (it) {
+      var mk = it.date.slice(0, 7);
+      if (mk !== lastMonth) {
+        html += '<div class="sch-month">' + Number(mk.slice(0, 4)) + '年' + Number(mk.slice(5)) + '月</div>';
+        lastMonth = mk;
+      }
+      html += scheduleItem(it, null, true);
+    });
+    return html + '</div>';
+  }
+
+  function scheduleForm(it) {
+    var isNew = !it;
+    it = it || { date: ymd(new Date()), time: '19:00', table: 'A', round: '', stage: curStage(), teamIds: [], note: '' };
+    var teamSel = function (i) {
+      return '<select name="t' + i + '"><option value="">' + (i < 2 ? 'チームを選択' : '(なし)') + '</option>' + state.data.teams.map(function (t) {
+        return '<option value="' + t.id + '"' + (it.teamIds[i] === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>';
+      }).join('') + '</select>';
+    };
+    openModal('<form id="schForm" class="form"><div class="card-title">' + (isNew ? '試合予定の追加' : '試合予定の編集') + '</div>' +
+      '<div class="row2"><label>日付<input type="date" name="date" required value="' + esc(it.date) + '"></label>' +
+      '<label>時刻(任意)<input type="time" name="time" value="' + esc(it.time) + '"></label></div>' +
+      '<div class="row2"><label>卓<select name="table"><option value="">(なし)</option>' + ['A', 'B'].map(function (t) {
+        return '<option value="' + t + '"' + (it.table === t ? ' selected' : '') + '>' + t + '卓</option>';
+      }).join('') + '</select></label>' +
+      '<label>試合(任意)<select name="round"><option value="">(指定なし)</option>' + ['1', '2', '3'].map(function (n) {
+        return '<option value="' + n + '"' + (String(it.round) === n ? ' selected' : '') + '>第' + n + '試合</option>';
+      }).join('') + '</select></label></div>' +
+      '<label>ステージ<select name="stage">' + C.STAGES.map(function (x) {
+        return '<option value="' + x + '"' + (it.stage === x ? ' selected' : '') + '>' + C.STAGE_LABEL[x] + '</option>';
+      }).join('') + '</select></label>' +
+      '<label>対戦チーム</label><div class="team-grid">' + [0, 1, 2, 3].map(teamSel).join('') + '</div>' +
+      '<label>メモ(任意)<input name="note" maxlength="100" value="' + esc(it.note) + '" placeholder="例: 会場〇〇"></label>' +
+      '<div class="actions">' + (!isNew ? '<button type="button" class="btn danger" data-act="delete-schedule" data-id="' + it.id + '">削除</button>' : '') +
+      '<button type="button" class="btn" data-act="close-modal">閉じる</button><button class="btn primary" type="submit">保存</button></div></form>');
+    document.getElementById('schForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var f = e.target;
+      var item = { id: it.id, date: f.date.value, time: f.time.value, table: f.table.value, round: f.round.value, stage: f.stage.value,
+        teamIds: [0, 1, 2, 3].map(function (i) { return f['t' + i].value; }).filter(Boolean), note: f.note.value };
+      call('saveSchedule', { item: item }).then(function () { closeModal(); toast('保存しました'); return refresh(false); }).catch(function () {});
+    });
+  }
+
+  function bulkScheduleForm() {
+    var t = state.data.teams;
+    var ex = function (i) { return t[i % t.length] ? t[i % t.length].name : 'チーム' + (i + 1); };
+    openModal('<form id="bulkSchForm" class="form"><div class="card-title">試合予定の一括登録</div>' +
+      '<p class="small">1行に1件、次の順にカンマかタブ区切りで入力します。Excelやスプレッドシートからコピーして貼り付けてもOKです。<br>' +
+      '<b>日付, 時刻, 卓, 試合番号, チーム1, チーム2, チーム3, チーム4, メモ</b><br>時刻・卓・試合番号・メモは空欄でもかまいません。チームは名前で書きます。</p>' +
+      '<label>ステージ<select name="stage">' + C.STAGES.map(function (x) {
+        return '<option value="' + x + '"' + (curStage() === x ? ' selected' : '') + '>' + C.STAGE_LABEL[x] + '</option>';
+      }).join('') + '</select></label>' +
+      '<textarea name="csv" rows="10" placeholder="2026-12-05,19:00,A,,' + esc(ex(0)) + ',' + esc(ex(1)) + ',' + esc(ex(2)) + ',' + esc(ex(3)) + '&#10;2026-12-05,19:00,B,,' + esc(ex(4)) + ',' + esc(ex(5)) + ',' + esc(ex(6)) + ',' + esc(ex(7)) + '"></textarea>' +
+      '<div class="actions"><button type="button" class="btn" data-act="close-modal">閉じる</button><button class="btn primary" type="submit">登録</button></div></form>');
+    document.getElementById('bulkSchForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var stage = e.target.stage.value;
+      var rows = e.target.csv.value.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean)
+        .filter(function (l) { return !/^日付/.test(l); }).map(function (l) {
+          var c = l.split(/\t|,/).map(function (x) { return x.trim(); });
+          return { date: c[0], time: c[1], table: c[2], round: c[3], teamIds: c.slice(4, 8), note: c[8] || '', stage: stage };
+        });
+      if (!rows.length) return toast('入力がありません', true);
+      call('bulkSchedule', { rows: rows }).then(function (r) { closeModal(); toast(r.created + '件登録しました'); return refresh(false); }).catch(function () {});
+    });
+  }
+
   function adminUsers() {
     var q = (state.ui.uQuery || '').toLowerCase();
     var team = state.ui.uTeam || '';
@@ -869,15 +1009,23 @@
     switch (act) {
       case 'refresh': refresh(true).then(function () { toast('最新の状態にしました'); }).catch(function () {}); break;
       case 'account': accountMenu(); break;
-      case 'logout': call('logout', {}).catch(function () {}).then(logoutLocal); break;
+      case 'logout': logout(); break;
       case 'logout-ask':
-        ask('ログアウトしますか？', function () { call('logout', {}).catch(function () {}).then(logoutLocal); }, 'ログアウト');
+        ask('ログアウトしますか？', logout, 'ログアウト');
         break;
       case 'apply-ocr': applyOcr(); break;
       case 'close-ocr': state.ui.ocr = null; document.getElementById('ocrResult').innerHTML = ''; break;
       case 'toggle-ocr-photo': { var ph = document.getElementById('ocrPhoto'); if (ph) ph.hidden = !ph.hidden; break; }
       case 'close-modal': closeModal(); break;
-      case 'setui': state.ui[el.dataset.key] = el.dataset.val; render(); break;
+      case 'setui': state.ui[el.dataset.key] = el.dataset.key === 'schMonth' ? Number(el.dataset.val) : el.dataset.val; render(); break;
+      case 'edit-schedule': scheduleForm(el.dataset.id ? (state.data.schedule || []).filter(function (x) { return x.id === el.dataset.id; })[0] : null); break;
+      case 'bulk-schedule': bulkScheduleForm(); break;
+      case 'delete-schedule':
+        ask('この予定を削除します。よろしいですか？', function () {
+          call('deleteSchedule', { id: el.dataset.id }).then(function () { toast('削除しました'); return refresh(false); }).catch(function () {});
+        });
+        break;
+      case 'toggle-past-schedule': state.ui.schPast = !state.ui.schPast; render(); break;
       case 'toggle-game': state.ui.openGame = state.ui.openGame === el.dataset.id ? null : el.dataset.id; render(); break;
       case 'more-games': state.ui.gLimit = (state.ui.gLimit || 30) + 30; render(); break;
       case 'del-game':
