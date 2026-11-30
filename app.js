@@ -603,24 +603,121 @@
     return { table: tb ? tb.value : '', round: rd ? rd.value : '' };
   }
 
+  // 写真を選んだら、読み取る範囲(1試合分の表)を選ぶ画面を開く
   function readPhoto(file) {
+    var url = URL.createObjectURL(file);
+    var img = new Image();
+    img.onload = function () {
+      state.ui.photo = { id: Date.now(), url: url, img: img, crops: {} };
+      openCropper();
+    };
+    img.onerror = function () {
+      document.getElementById('ocrResult').innerHTML = '<div class="warn">⚠ 画像を開けませんでした。JPEG か PNG の写真を選んでください</div>';
+    };
+    img.src = url;
+  }
+
+  /** 選んでいる試合の表がありそうな位置(写真の高さに対する割合) */
+  function defaultCrop(round) {
+    var r = Math.min(Math.max(Number(round) || 1, 1), 3);
+    var top = 0.30 + (r - 1) * 0.165;
+    return { top: top, bottom: Math.min(top + 0.19, 1) };
+  }
+
+  function openCropper() {
+    var ph = state.ui.photo;
+    if (!ph) return;
+    var sel = selectedTR();
+    var c = ph.crops[sel.round] || defaultCrop(sel.round);
+    state.ui.crop = { top: c.top, bottom: c.bottom };
+    openModal('<div class="form cropper"><div class="card-title">読み取る範囲を選ぶ(' + esc(sel.table) + '卓 ・ 第' + esc(sel.round) + '試合)</div>' +
+      '<p class="small muted">枠を<b>第' + esc(sel.round) + '試合の表</b>(チーム名〜得点の4行)に合わせてください。枠の上下の線で高さ、枠の中をドラッグで位置を変えられます。</p>' +
+      '<div class="crop-wrap" id="cropWrap"><img id="cropImg" src="' + ph.url + '" alt="成績表の写真" draggable="false">' +
+      '<div class="crop-box" id="cropBox"><div class="crop-h top" data-h="top"></div><span class="crop-label">第' + esc(sel.round) + '試合</span><div class="crop-h bottom" data-h="bottom"></div></div></div>' +
+      '<div class="actions"><button type="button" class="btn" data-act="ocr-read-all">全体を読み取る</button>' +
+      '<button type="button" class="btn" data-act="close-modal">やめる</button>' +
+      '<button type="button" class="btn primary" data-act="ocr-read-crop">この範囲を読み取る</button></div>' +
+      '<p class="small muted">「全体を読み取る」は3試合まとめて読みます(時間がかかり、途中で切れることがあります)。</p></div>');
+    var wrap = document.getElementById('cropWrap'), box = document.getElementById('cropBox');
+    var draw = function () {
+      var cr = state.ui.crop;
+      box.style.top = (cr.top * 100) + '%';
+      box.style.height = ((cr.bottom - cr.top) * 100) + '%';
+    };
+    draw();
+    var drag = null;
+    var yOf = function (e) { var rc = wrap.getBoundingClientRect(); return Math.min(Math.max((e.clientY - rc.top) / rc.height, 0), 1); };
+    wrap.addEventListener('pointerdown', function (e) {
+      var h = e.target.getAttribute && e.target.getAttribute('data-h');
+      var y = yOf(e), cr = state.ui.crop;
+      if (h) drag = { mode: h };
+      else if (y >= cr.top && y <= cr.bottom) drag = { mode: 'move', offset: y - cr.top, size: cr.bottom - cr.top };
+      else { // 枠の外を押したら、そこを中心に枠を移動
+        var size = cr.bottom - cr.top;
+        cr.top = Math.min(Math.max(y - size / 2, 0), 1 - size); cr.bottom = cr.top + size; draw();
+        drag = { mode: 'move', offset: size / 2, size: size };
+      }
+      wrap.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    wrap.addEventListener('pointermove', function (e) {
+      if (!drag) return;
+      var y = yOf(e), cr = state.ui.crop, min = 0.05;
+      if (drag.mode === 'top') cr.top = Math.min(y, cr.bottom - min);
+      else if (drag.mode === 'bottom') cr.bottom = Math.max(y, cr.top + min);
+      else { cr.top = Math.min(Math.max(y - drag.offset, 0), 1 - drag.size); cr.bottom = cr.top + drag.size; }
+      draw();
+    });
+    var end = function () { drag = null; };
+    wrap.addEventListener('pointerup', end);
+    wrap.addEventListener('pointercancel', end);
+  }
+
+  /** 写真の一部(または全体)を JPEG にする。幅は最大 maxW */
+  function cropToJpeg(img, top, bottom, maxW) {
+    var sy = Math.round(top * img.naturalHeight), sh = Math.max(1, Math.round((bottom - top) * img.naturalHeight));
+    var scale = Math.min(1, maxW / img.naturalWidth, maxW * 1.4 / sh);
+    var cv = document.createElement('canvas');
+    cv.width = Math.round(img.naturalWidth * scale); cv.height = Math.round(sh * scale);
+    cv.getContext('2d').drawImage(img, 0, sy, img.naturalWidth, sh, 0, 0, cv.width, cv.height);
+    var dataUrl = cv.toDataURL('image/jpeg', 0.88);
+    return { base64: dataUrl.split(',')[1], dataUrl: dataUrl };
+  }
+
+  function readPhotoPart(all) {
+    var ph = state.ui.photo;
+    if (!ph) return;
+    var sel = selectedTR();
+    var cr = state.ui.crop;
+    if (!all) ph.crops[sel.round] = { top: cr.top, bottom: cr.bottom }; // 同じ試合を読み直すときに使う
+    var pic = all ? cropToJpeg(ph.img, 0, 1, 1600) : cropToJpeg(ph.img, cr.top, cr.bottom, 1600);
+    closeModal();
     var box = document.getElementById('ocrResult');
-    box.innerHTML = '<div class="ocr-wait"><div class="spinner small"></div>読み取り中…(10〜20秒ほどかかります)</div>';
-    var photoUrl;
-    resizeImage(file, 1600).then(function (img) {
-      photoUrl = img.url;
-      return api.call('readScoreImage', { image: img.base64, mimeType: 'image/jpeg' }, state.token);
-    }).then(function (r) {
+    box.innerHTML = '<div class="ocr-wait"><div class="spinner small"></div>' +
+      (all ? '用紙全体を読み取り中…(時間がかかることがあります)' : '第' + esc(sel.round) + '試合を読み取り中…') + '</div>';
+    var payload = { image: pic.base64, mimeType: 'image/jpeg' };
+    if (!all) { payload.mode = 'single'; payload.round = Number(sel.round); }
+    api.call('readScoreImage', payload, state.token).then(function (r) {
       var games = (r.games || []).filter(function (x) { return x.columns && x.columns.length; });
-      if (!games.length) throw new Error('成績表から結果を読み取れませんでした。明るい場所で、用紙全体が入るように真上から撮り直してください');
+      if (!games.length) throw new Error('結果を読み取れませんでした。' + (all ? '明るい場所で、用紙全体が入るように真上から撮り直してください' : '枠を表に合わせて、もう一度お試しください'));
       r.games = games;
-      state.ui.ocr = { data: r, photoUrl: photoUrl, applied: null };
+      var o = state.ui.ocr;
+      // 同じ写真の別の試合を読んだときは、読み取り結果をまとめて持っておく
+      if (o && o.photoId === ph.id && !all) {
+        o.data.games = o.data.games.filter(function (x) { return Number(x.round) !== Number(sel.round); }).concat(r.games);
+        if (r.note) o.data.note = r.note;
+        o.photoUrl = pic.dataUrl;
+        o.applied = null;
+      } else {
+        state.ui.ocr = { data: r, photoUrl: pic.dataUrl, applied: null, photoId: ph.id, single: !all };
+      }
       applyOcr();
     }).catch(function (e) {
       var msg = /Failed to fetch|NetworkError|Load failed/i.test(e.message)
-        ? 'サーバーから応答がありませんでした(読み取りの時間切れか通信の切断)。電波の良い場所で、もう一度お試しください。続く場合は Apps Script の「実行数」で doPost の状態を確認してください'
+        ? 'サーバーから応答がありませんでした(読み取りの時間切れか通信の切断)。' + (all ? '「全体」ではなく、範囲を選んで1試合ずつ読み取ってください' : '電波の良い場所で、もう一度お試しください')
         : e.message;
-      box.innerHTML = '<div class="warn">⚠ ' + esc(msg) + '</div>';
+      box.innerHTML = '<div class="warn">⚠ ' + esc(msg) + '</div>' +
+        (state.ui.photo ? '<button type="button" class="btn block" data-act="ocr-recrop">範囲を選び直して読み取る</button>' : '');
     });
   }
 
@@ -737,11 +834,14 @@
     var label = sel.table + '卓 ・ 第' + sel.round + '試合';
     var isApplied = o.applied && o.applied.table === sel.table && o.applied.round === sel.round;
     var found = r.games.map(function (g) { return g.round ? '第' + g.round + '試合' : '?'; }).join('・');
-    var html = '<div class="ocr-box"><div class="ocr-title">読み取った成績表：' + (r.table ? esc(r.table) + '卓' : '卓は読み取れず') + '(' + found + ')</div>';
+    var html = '<div class="ocr-box"><div class="ocr-title">' + (o.single ? '読み取った試合：' + found : '読み取った成績表：' + (r.table ? esc(r.table) + '卓' : '卓は読み取れず') + '(' + found + ')') + '</div>';
     if (r.table && sel.table && r.table !== sel.table) {
       html += '<div class="warn">⚠ 用紙は' + esc(r.table) + '卓と読み取りました。選択中は' + esc(sel.table) + '卓です。卓の選択を確認してください</div>';
     }
-    if (!isApplied) {
+    var hasRound = !!findOcrGame(r, sel.round);
+    if (!isApplied && !hasRound && state.ui.photo && o.photoId === state.ui.photo.id) {
+      html += '<button type="button" class="btn block primary ocr-apply" data-act="ocr-recrop">同じ写真で「' + esc(label) + '」の範囲を選んで読み取る</button>';
+    } else if (!isApplied) {
       html += '<button type="button" class="btn block primary ocr-apply" data-act="apply-ocr">この写真から「' + esc(label) + '」を反映</button>';
     } else if (!o.rows) {
       html += '<div class="warn">⚠ 写真に第' + esc(sel.round) + '試合が見つかりませんでした</div>';
@@ -1217,6 +1317,9 @@
         ask('ログアウトしますか？', logout, 'ログアウト');
         break;
       case 'apply-ocr': applyOcr(); break;
+      case 'ocr-recrop': openCropper(); break;
+      case 'ocr-read-crop': readPhotoPart(false); break;
+      case 'ocr-read-all': readPhotoPart(true); break;
       case 'ocr-register': ocrRegister(Number(el.dataset.i)); break;
       case 'close-ocr': state.ui.ocr = null; document.getElementById('ocrResult').innerHTML = ''; break;
       case 'toggle-ocr-photo': { var ph = document.getElementById('ocrPhoto'); if (ph) ph.hidden = !ph.hidden; break; }
