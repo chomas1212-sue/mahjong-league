@@ -157,7 +157,7 @@ input[type=checkbox] { width: auto; }
 /* モーダル・トースト */
 #modal { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 30; display: flex; align-items: flex-end; justify-content: center; }
 #modal[hidden] { display: none; }
-.sheet { background: var(--bg); width: 100%; max-width: 560px; max-height: 90vh; overflow: auto; border-radius: 18px 18px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
+.sheet { background: var(--bg); width: calc(100% - 24px); max-width: 696px; max-height: 90vh; overflow: auto; border-radius: 18px 18px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
 .cred { background: #fff; border-radius: 10px; padding: 12px; line-height: 1.9; user-select: all; }
 textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 13px; }
 .toast { position: fixed; left: 50%; bottom: calc(var(--nav-h) + 16px + env(safe-area-inset-bottom)); transform: translate(-50%, 20px); opacity: 0;
@@ -228,3 +228,22 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 13
 .seg a, .seg button { min-width: 0; }
 .warn { overflow-wrap: anywhere; word-break: break-word; }
 .mini-btn { margin-top: 3px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--felt-2); background: #f1f7f3; color: var(--felt); font-size: 12px; font-weight: 700; cursor: pointer; }
+
+.form .check-note { margin: -6px 0 12px 26px; }
+.form .inline-check { display: flex; align-items: center; gap: 6px; margin: 0 !important; white-space: nowrap; color: var(--ink); font-size: 14px; }
+.form input:disabled { background: #eceae2; color: var(--muted); }
+.form .check-note0 { margin: -6px 0 14px; }
+
+/* シーズン */
+.season-chip { background: rgba(255,255,255,.14); border: 1px solid rgba(255,255,255,.3); color: #fff; border-radius: 12px; padding: 1px 8px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.past-banner { display: flex; align-items: center; gap: 10px; justify-content: space-between; background: #fff3cd; border: 1px solid #f1d98a; border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; font-size: 13px; font-weight: 700; }
+.past-banner .small { font-weight: 400; color: var(--muted); }
+.past-banner .btn { padding: 7px 10px; font-size: 13px; flex: none; }
+.seg.admin-tabs { overflow-x: auto; scrollbar-width: none; }
+.seg.admin-tabs::-webkit-scrollbar { display: none; }
+.seg.admin-tabs a { flex: 1 0 auto; padding: 8px 10px; }
+.season-row { flex-wrap: wrap; }
+.season-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.season-actions .btn { padding: 7px 10px; font-size: 13px; }
+.team-edit .icon-del { padding: 8px 11px; }
+.ocr-auto { background: #e3f3ea; border-radius: 8px; padding: 8px 10px; font-size: 13px; margin: 6px 0; line-height: 1.7; }

@@ -86,12 +86,27 @@
       // 通信中にログアウトした場合は、届いたデータで画面を描き直さない
       if (!tok || state.token !== tok) return;
       state.data = d;
-      store.set(KEY + 'cache', d);
+      if (isCurrentSeason()) store.set(KEY + 'cache', d); // 現在のシーズンだけ次回起動用に保存
       render();
     });
   }
 
+  function isCurrentSeason() { return !state.data || !state.data.currentSeasonId || state.data.seasonId === state.data.currentSeasonId; }
+  function seasonName() { return state.data.settings.season; }
+
+  /** 表示するシーズンを切り替える(null なら現在のシーズン) */
+  function switchSeason(id) {
+    if (id && id === state.data.currentSeasonId) id = null;
+    api.season = id;
+    ['editGame', 'ocr', 'formDef', 'formSnapshot', 'openGame'].forEach(function (k) { state.ui[k] = null; });
+    closeModal();
+    return refresh(true).then(function () {
+      toast('「' + seasonName() + '」シーズンを表示しています');
+    }).catch(function () {});
+  }
+
   function logoutLocal() {
+    api.season = null;
     state.token = null; state.data = null; state.ui = {};
     store.del(KEY + 'token'); store.del(KEY + 'cache');
     closeModal();
@@ -164,13 +179,18 @@
     $root.innerHTML =
       '<header class="topbar">' +
       '<div class="title"><div class="league">' + esc(s.leagueName) + '</div>' +
-      '<div class="sub">' + esc(s.season) + ' ・ <span class="stage-badge">' + esc(C.STAGE_LABEL[s.stage]) + '</span>' +
+      '<div class="sub">' + ((state.data.seasons || []).length > 1
+        ? '<button class="season-chip" data-act="pick-season" aria-label="シーズンを切り替え">' + esc(s.season) + ' ▾</button>'
+        : esc(s.season) + 'シーズン') + ' ・ <span class="stage-badge">' + esc(C.STAGE_LABEL[s.stage]) + '</span>' +
       (api.demo ? ' ・ <span class="demo-badge">デモ</span>' : '') + '</div></div>' +
       '<button class="icon-btn" data-act="refresh" aria-label="更新">⟳</button>' +
       '<button class="icon-btn" data-act="account" aria-label="アカウント">' + esc(state.data.me.nickname.slice(0, 1)) + '</button>' +
       '<button class="logout-btn" data-act="logout-ask">ログアウト</button>' +
       '</header>' +
-      '<main class="content">' + body + '</main>' +
+      '<main class="content">' + (isCurrentSeason() ? '' :
+        '<div class="past-banner"><div>過去のシーズン「' + esc(s.season) + '」を表示しています' +
+        (isAdmin() ? '<div class="small">管理画面での変更は、このシーズンに記録されます</div>' : '') +
+        '</div><button class="btn" data-act="season-current">今シーズンに戻る</button></div>') + body + '</main>' +
       '<nav class="bottomnav">' + nav.map(function (n) {
         return '<a href="#/' + n[0] + '" class="' + (active === n[0] ? 'on' : '') + '"><span>' + n[1] + '</span>' + n[2] + '</a>';
       }).join('') + '</nav>';
@@ -443,14 +463,16 @@
 
   // ---------- 管理 ----------
   function viewAdmin(tab, arg) {
-    var tabs = [['input', '結果入力'], ['schedule', '予定'], ['users', 'ユーザー'], ['teams', 'チーム'], ['settings', '設定']];
-    var html = '<div class="seg">' + tabs.map(function (t) {
+    var tabs = [['input', '結果入力'], ['schedule', '予定'], ['users', 'ユーザー'], ['teams', 'チーム'], ['seasons', 'シーズン'], ['settings', '設定'], ['defaults', '既定値']];
+    var html = '<div class="seg admin-tabs">' + tabs.map(function (t) {
       return '<a href="#/admin/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + '</a>';
     }).join('') + '</div>';
     if (tab === 'users') return html + adminUsers();
     if (tab === 'schedule') return html + adminSchedule();
     if (tab === 'teams') return html + adminTeams();
     if (tab === 'settings') return html + adminSettings();
+    if (tab === 'defaults') return html + adminDefaults();
+    if (tab === 'seasons') return html + adminSeasons();
     return html + adminInput(arg);
   }
 
@@ -501,7 +523,7 @@
     var allowed = stage === 'semi' ? st.semiTeamIds : stage === 'final' ? st.finalTeamIds : d.teams.map(function (t) { return t.id; });
     var opts = function (sel) {
       return '<option value="">選手を選択</option>' + d.teams.filter(function (t) { return allowed.indexOf(t.id) >= 0; }).map(function (t) {
-        var us = d.users.filter(function (u) { return u.teamId === t.id && (u.active || u.id === sel); });
+        var us = d.users.filter(function (u) { return u.teamId === t.id; }); // ログイン不可の人も選べる
         return '<optgroup label="' + esc(t.name) + '">' + us.map(function (u) {
           return '<option value="' + u.id + '"' + (u.id === sel ? ' selected' : '') + '>' + esc(u.nickname) + '</option>';
         }).join('') + '</optgroup>';
@@ -656,13 +678,55 @@
       else {
         selEl.value = '';
         var other = C.matchUser(c.name, state.data.users);
-        reason = other && allowedIds.indexOf(other.user.id) < 0 && other.user.active ? esc(other.user.nickname) + 'はこのステージに出場できません'
+        reason = other && allowedIds.indexOf(other.user.id) < 0 && other.user.teamId ? esc(other.user.nickname) + 'はこのステージに出場できません'
           : other && used[other.user.id] ? '別の席と重複しています' : '該当なし';
       }
       return { seat: idx, col: c, team: team, match: m, reason: reason, teamMismatch: m && team && m.user.teamId !== team.id, score: scores[idx] };
     });
     renderOcr();
     updatePreview();
+    autoRegisterNew();
+  }
+
+  /**
+   * 既定値で「未登録の選手を自動で登録する」がオンなら、該当なしの選手を登録してその席に入れる。
+   * 登録できなかった選手がいれば、登録画面を開く。
+   */
+  function autoRegisterNew() {
+    var o = state.ui.ocr;
+    if (!o || !o.rows || !state.data.settings.ocrAutoRegister) return;
+    var targets = o.rows.filter(function (x) { return x.col && x.col.name && x.reason === '該当なし' && !x.autoTried; });
+    if (!targets.length) return;
+    targets.forEach(function (x) { x.autoTried = true; });
+    o.auto = o.auto || [];
+    var failures = [];
+    o.autoStatus = '未登録の選手(' + targets.map(function (x) { return x.col.name; }).join('、') + ')を登録しています…';
+    renderOcr();
+    busy(true);
+    targets.reduce(function (p, x) {
+      return p.then(function () {
+        if (!x.team) { x.autoError = 'チームが読み取れませんでした'; failures.push(x); return; }
+        var pw = newUserPassword();
+        return api.call('saveUser', { user: { nickname: x.col.name, teamId: x.team.id, role: 'user', password: pw } }, state.token).then(function (saved) {
+          x.match = { user: saved, exact: true }; x.reason = ''; x.teamMismatch = false; x.autoRegistered = true;
+          o.auto.push({ name: saved.nickname, password: pw, active: saved.active });
+        }, function (err) { x.autoError = err.message; failures.push(x); });
+      });
+    }, Promise.resolve()).then(function () {
+      busy(false);
+      o.autoStatus = '';
+      // 入力中の内容を残したまま、登録した選手を席に入れる
+      var snap = readGameForm();
+      o.rows.forEach(function (x) { if (x.autoRegistered && x.match) snap.seats[x.seat].userId = x.match.user.id; });
+      state.ui.formSnapshot = snap;
+      return refresh(false);
+    }).then(function () {
+      if (failures.length) {
+        ocrRegister(failures[0].seat, failures[0].autoError + (failures.length > 1 ? '(ほかに' + (failures.length - 1) + '人。読み取り結果の「＋ユーザー登録」から登録できます)' : ''));
+      } else if (o.auto.length) {
+        toast(o.auto.length + '人を自動登録しました');
+      }
+    }).catch(function () { busy(false); });
   }
 
   function renderOcr() {
@@ -686,7 +750,7 @@
         '<table class="gt ocr"><tr class="ocr-head"><td>席</td><td>チーム / 用紙の名前</td><td>→ 選手</td><td class="num">点数</td></tr>' +
         o.rows.map(function (x) {
           if (x.missing) return '<tr><td>' + C.SEAT_LABEL[x.seat] + '</td><td colspan="3" class="minus">読み取れませんでした</td></tr>';
-          var who = x.match ? esc(x.match.user.nickname) + (x.match.exact ? '' : ' <span class="tag">推定</span>') +
+          var who = x.match ? esc(x.match.user.nickname) + (x.autoRegistered ? ' <span class="tag admin">自動登録</span>' : (x.match.exact ? '' : ' <span class="tag">推定</span>')) +
             (x.teamMismatch ? ' <span class="tag off">チーム違い</span>' : '')
             : '<span class="minus">' + x.reason + '</span>' +
               (x.reason === '該当なし' && x.col.name ? ' <button type="button" class="mini-btn" data-act="ocr-register" data-i="' + x.seat + '">＋ユーザー登録</button>' : '');
@@ -697,6 +761,12 @@
         (o.rows.some(function (x) { return x.col && x.col.seatGuessed; }) ? '<div class="warn">⚠ 席の〇が読み取れなかった人がいます(?印)。仮の席に入れているので、正しい席を選び直してください</div>' : '') +
         '<div class="small muted">写真と見比べて確認し、問題なければ下の「登録する」を押してください。</div>';
     }
+    if (o.autoStatus) html += '<div class="ocr-auto">' + esc(o.autoStatus) + '</div>';
+    if (o.auto && o.auto.length) {
+      html += '<div class="ocr-auto"><b>自動登録した選手</b>(この表示を閉じるとパスワードは再表示できません)<br>' + o.auto.map(function (a) {
+        return esc(a.name) + ' ・ パスワード: <b>' + esc(a.password) + '</b>' + (a.active ? '' : ' ・ ログイン不可で登録');
+      }).join('<br>') + '</div>';
+    }
     html += (r.note ? '<div class="small muted">メモ: ' + esc(r.note) + '</div>' : '') +
       '<div class="ocr-foot"><button type="button" class="linkish" data-act="toggle-ocr-photo">写真を表示/非表示</button>' +
       '<button type="button" class="linkish" data-act="close-ocr">読み取り結果を閉じる</button></div>' +
@@ -705,7 +775,7 @@
   }
 
   /** 写真で読めたが未登録だった人を、その場でユーザー登録する */
-  function ocrRegister(seatIdx) {
+  function ocrRegister(seatIdx, errorMsg) {
     var o = state.ui.ocr;
     var row = o && o.rows && o.rows[seatIdx];
     if (!row || !row.col) return;
@@ -719,6 +789,10 @@
       }
       state.ui.formSnapshot = snap;
     });
+    if (errorMsg) {
+      var t = document.querySelector('#userForm .card-title');
+      if (t) t.insertAdjacentHTML('afterend', '<div class="warn">⚠ 自動登録できませんでした(' + esc(C.SEAT_LABEL[seatIdx]) + '家 ・ ' + esc(row.col.name) + '): ' + esc(errorMsg) + '</div>');
+    }
   }
 
   function adminSchedule() {
@@ -821,24 +895,27 @@
       html += '<div class="row clickable" data-act="edit-user" data-id="' + u.id + '">' +
         '<div class="colorbar" style="background:' + esc(teamColor(u.teamId)) + '"></div>' +
         '<div class="grow"><div class="name">' + esc(u.nickname) +
-        (u.role === 'admin' ? ' <span class="tag admin">管理者</span>' : '') + (!u.active ? ' <span class="tag off">無効</span>' : '') + '</div>' +
-        '<div class="small muted">' + esc(u.teamId ? teamName(u.teamId) : '未所属') + '</div></div><div class="chev">›</div></div>';
+        (u.role === 'admin' ? ' <span class="tag admin">管理者</span>' : '') + (!u.active ? ' <span class="tag off">ログイン不可</span>' : '') + '</div>' +
+        '<div class="small muted">' + esc(u.teamId ? teamName(u.teamId) : 'このシーズンは不参加') + (u.viewPast ? ' ・ 過去閲覧可' : '') + '</div></div><div class="chev">›</div></div>';
     });
     return html + '</div>';
   }
 
   function userForm(u, prefill, onSaved) {
     var isNew = !u;
-    u = u || Object.assign({ nickname: '', teamId: '', role: 'user', active: true }, prefill || {});
-    var pw = isNew ? genPassword() : '';
+    var st = state.data.settings;
+    u = u || Object.assign({ nickname: '', teamId: '', role: 'user', active: st.newUserActive === true, viewPast: st.newUserViewPast === true }, prefill || {});
+    var pw = isNew ? newUserPassword() : '';
     openModal('<form id="userForm" class="form">' +
       '<div class="card-title">' + (isNew ? 'ユーザー登録' : 'ユーザー編集') + '</div>' +
       '<label>ニックネーム<input name="nickname" maxlength="20" required value="' + esc(u.nickname) + '"></label>' +
-      '<label>チーム<select name="teamId"><option value="">未所属</option>' + state.data.teams.map(function (t) {
+      '<label>チーム(' + esc(seasonName()) + 'シーズン)<select name="teamId"><option value="">このシーズンは不参加</option>' + state.data.teams.map(function (t) {
         return '<option value="' + t.id + '"' + (u.teamId === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>';
       }).join('') + '</select></label>' +
       '<label>権限<select name="role"><option value="user">一般ユーザー</option><option value="admin"' + (u.role === 'admin' ? ' selected' : '') + '>管理者</option></select></label>' +
-      '<label class="check"><input type="checkbox" name="active"' + (u.active ? ' checked' : '') + '> 有効(チェックを外すとログイン不可)</label>' +
+      '<label class="check"><input type="checkbox" name="active"' + (u.active ? ' checked' : '') + '> ログイン可能</label>' +
+      '<p class="small muted check-note">チェックを外すと、この人はアプリにログインできなくなります。試合結果の登録や、順位表・成績への表示はそのまま続けられます。</p>' +
+      '<label class="check"><input type="checkbox" name="viewPast"' + (u.viewPast ? ' checked' : '') + '> 過去シーズンの閲覧を許可</label>' +
       '<label>' + (isNew ? '初期パスワード' : '新しいパスワード(変更する場合のみ)') +
       '<div class="inline"><input name="password" value="' + esc(pw) + '" autocomplete="off"><button type="button" class="btn" data-act="gen-pw">自動生成</button></div></label>' +
       '<div class="actions">' + (!isNew ? '<button type="button" class="btn danger" data-act="delete-user" data-id="' + u.id + '">削除</button>' : '') +
@@ -847,7 +924,7 @@
     document.getElementById('userForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var f = e.target;
-      var payload = { id: u.id, nickname: f.nickname.value, teamId: f.teamId.value, role: f.role.value, active: f.active.checked, password: f.password.value.trim() };
+      var payload = { id: u.id, nickname: f.nickname.value, teamId: f.teamId.value, role: f.role.value, active: f.active.checked, viewPast: f.viewPast.checked, password: f.password.value.trim() };
       call('saveUser', { user: payload }).then(function (saved) {
         closeModal();
         if (onSaved) onSaved(saved);
@@ -863,14 +940,14 @@
 
   function bulkForm() {
     openModal('<form id="bulkForm" class="form"><div class="card-title">ユーザー一括登録</div>' +
-      '<p class="small">1行に1人、「ニックネーム,チーム名」または「ニックネーム,チーム名,パスワード」の形で入力します。パスワードを省略すると自動生成します。Excelやスプレッドシートから2〜3列をコピーして貼り付けてもOKです。</p>' +
+      '<p class="small">1行に1人、「ニックネーム,チーム名」または「ニックネーム,チーム名,パスワード」の形で入力します。パスワードを省略すると、既定値の初期パスワード(既定値が「ランダム」なら自動生成)になります。ログイン可能にするかどうかは、既定値の設定に従います。Excelやスプレッドシートから2〜3列をコピーして貼り付けてもOKです。</p>' +
       '<textarea name="csv" rows="10" placeholder="たろう,' + esc(state.data.teams[0] ? state.data.teams[0].name : 'チーム1') + '&#10;はなこ,' + esc(state.data.teams[1] ? state.data.teams[1].name : 'チーム2') + ',hanako123"></textarea>' +
       '<div class="actions"><button type="button" class="btn" data-act="close-modal">閉じる</button><button class="btn primary" type="submit">登録</button></div></form>');
     document.getElementById('bulkForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var rows = e.target.csv.value.split(/\r?\n/).map(function (l) { return l.trim(); }).filter(Boolean).map(function (l) {
         var c = l.split(/\t|,/).map(function (x) { return x.trim(); });
-        return { nickname: c[0], teamName: c[1], password: c[2] || genPassword() };
+        return { nickname: c[0], teamName: c[1], password: c[2] || newUserPassword() };
       });
       if (!rows.length) return toast('入力がありません', true);
       call('bulkCreateUsers', { rows: rows }).then(function (r) {
@@ -892,9 +969,75 @@
       html += '<form class="row team-edit" data-team="' + t.id + '">' +
         '<input type="color" name="color" value="' + esc(t.color) + '">' +
         '<input name="name" class="grow" maxlength="30" value="' + esc(t.name) + '">' +
-        '<button class="btn" type="submit">保存</button></form>';
+        '<button class="btn" type="submit">保存</button>' +
+        '<button class="btn danger icon-del" type="button" data-act="delete-team" data-id="' + t.id + '" aria-label="削除">✕</button></form>';
     });
-    return html + '</div><p class="small muted">チーム数は10で固定です。所属メンバーの変更は「ユーザー」タブから行います。</p>';
+    if (!state.data.teams.length) html += '<div class="empty">このシーズンにはまだチームがありません</div>';
+    html += '<form class="row team-edit" data-team="">' +
+      '<input type="color" name="color" value="#607d8b">' +
+      '<input name="name" class="grow" maxlength="30" placeholder="追加するチーム名">' +
+      '<button class="btn primary" type="submit">＋追加</button></form>';
+    return '<div class="meta">「' + esc(seasonName()) + '」シーズンのチーム(' + state.data.teams.length + 'チーム)</div>' + html +
+      '</div><p class="small muted">チームはシーズンごとです。試合結果や予定があるチームは削除できません。所属メンバーの変更は「ユーザー」タブから行います。</p>';
+  }
+
+  function seasonPicker() {
+    var d = state.data;
+    openModal('<div class="form"><div class="card-title">表示するシーズン</div><div class="card list">' +
+      d.seasons.slice().reverse().map(function (x) {
+        return '<div class="row clickable" data-act="view-season" data-id="' + esc(x.id) + '"><div class="grow"><div class="name">' + esc(x.name) + 'シーズン' +
+          (x.id === d.currentSeasonId ? ' <span class="tag admin">現在</span>' : '') + (x.id === d.seasonId ? ' <span class="tag">表示中</span>' : '') + '</div>' +
+          '<div class="small muted">' + esc(C.STAGE_LABEL[x.stage] || '') + ' ・ ' + x.games + '試合</div></div><div class="chev">›</div></div>';
+      }).join('') + '</div><div class="actions"><button class="btn" data-act="close-modal">閉じる</button></div></div>');
+  }
+
+  function adminSeasons() {
+    var d = state.data;
+    var html = '<div class="card list">' + d.seasons.slice().reverse().map(function (x) {
+      var cur = x.id === d.currentSeasonId, view = x.id === d.seasonId;
+      return '<div class="row season-row"><div class="grow"><div class="name">' + esc(x.name) + 'シーズン' +
+        (cur ? ' <span class="tag admin">現在</span>' : '') + (view ? ' <span class="tag">表示中</span>' : '') + '</div>' +
+        '<div class="small muted">' + esc(C.STAGE_LABEL[x.stage] || '') + ' ・ ' + x.games + '試合</div></div>' +
+        '<div class="season-actions">' + (view ? '' : '<button class="btn" data-act="view-season" data-id="' + esc(x.id) + '">表示</button>') +
+        (cur ? '' : '<button class="btn" data-act="make-current" data-id="' + esc(x.id) + '" data-name="' + esc(x.name) + '">現在にする</button>') +
+        (!cur && !x.games ? '<button class="btn danger" data-act="delete-season" data-id="' + esc(x.id) + '" data-name="' + esc(x.name) + '">削除</button>' : '') +
+        '</div></div>';
+    }).join('') + '</div>';
+    html += '<form id="seasonForm" class="card form"><div class="card-title">新しいシーズンを作る</div>' +
+      '<label>シーズン名<input name="name" maxlength="20" required placeholder="例: 27-28"></label>' +
+      '<label>チームと所属のコピー元<select name="copyFrom"><option value="">コピーしない(チームを一から作る)</option>' +
+      d.seasons.slice().reverse().map(function (x) {
+        return '<option value="' + esc(x.id) + '"' + (x.id === d.currentSeasonId ? ' selected' : '') + '>' + esc(x.name) + 'シーズン</option>';
+      }).join('') + '</select></label>' +
+      '<label class="check"><input type="checkbox" name="makeCurrent" checked> 作成したシーズンを「現在のシーズン」にする</label>' +
+      '<p class="small muted">コピー元を選ぶと、チーム(名前・色)と選手の所属、ルールを引き継ぎます。ステージはレギュラーから始まります。移籍や不参加は、作成後に「ユーザー」タブで変更できます。試合結果と予定は引き継ぎません。</p>' +
+      '<div class="actions"><button class="btn primary" type="submit">作成</button></div></form>';
+    return html;
+  }
+
+  /** 新規ユーザーの初期パスワード(既定値がランダムなら自動生成) */
+  function newUserPassword() {
+    var s = state.data.settings;
+    return !s.defaultPasswordRandom && s.defaultPassword ? s.defaultPassword : genPassword();
+  }
+
+  function adminDefaults() {
+    var s = state.data.settings;
+    var rnd = s.defaultPasswordRandom !== false;
+    return '<form id="defaultsForm" class="card form">' +
+      '<div class="card-title">ユーザー登録の既定値</div>' +
+      '<label>初期パスワード<div class="inline">' +
+      '<input name="defaultPassword" autocomplete="off" maxlength="64" placeholder="6文字以上"' + (rnd ? ' disabled value=""' : ' value="' + esc(s.defaultPassword || '') + '"') + '>' +
+      '<label class="check inline-check"><input type="checkbox" name="defaultPasswordRandom"' + (rnd ? ' checked' : '') + '> ランダム</label>' +
+      '</div></label>' +
+      '<p class="small muted check-note0">新規登録や一括登録(パスワード省略時)で使う初期パスワードです。「ランダム」がオンのときは、1人ずつ自動生成します。</p>' +
+      '<label class="check"><input type="checkbox" name="newUserActive"' + (s.newUserActive ? ' checked' : '') + '> 新規ユーザーを最初から「ログイン可能」にする</label>' +
+      '<label class="check"><input type="checkbox" name="newUserViewPast"' + (s.newUserViewPast ? ' checked' : '') + '> 新規ユーザーに過去シーズンの閲覧を許可する</label>' +
+      '<div class="card-title" style="margin-top:14px">写真読み取り</div>' +
+      '<label class="check"><input type="checkbox" name="ocrAutoRegister"' + (s.ocrAutoRegister ? ' checked' : '') + '> 未登録の選手を自動で登録する</label>' +
+      '<p class="small muted check-note">写真に、まだ登録されていない名前があったときに、上の既定値(初期パスワード・ログイン可能・過去シーズン閲覧)で自動登録し、その席に入れます。チームが読み取れないなどで登録できなかった場合は、登録画面を表示します。</p>' +
+      '<p class="small muted check-note">オフのときは、登録したユーザーはログインできない状態で作られます(試合結果の登録はできます)。ログインさせる人だけ、ユーザー編集でチェックを入れてください。</p>' +
+      '<div class="actions"><button class="btn primary" type="submit">保存</button></div></form>';
   }
 
   function adminSettings() {
@@ -903,7 +1046,8 @@
     return '<form id="settingsForm" class="card form">' +
       '<div class="card-title">大会</div>' +
       '<label>大会名<input name="leagueName" value="' + esc(s.leagueName) + '"></label>' +
-      '<label>シーズン<input name="season" value="' + esc(s.season) + '"></label>' +
+      '<label>シーズン名(表示中のシーズン)<input name="season" maxlength="20" value="' + esc(s.season) + '"></label>' +
+      '<p class="small muted check-note0">ステージ・進出チーム数・ルールは、表示中のシーズン(' + esc(s.season) + ')だけに適用されます。大会名は全シーズン共通です。</p>' +
       '<label>現在のステージ<select name="stage">' + opt('regular', s.stage, 'レギュラーシーズン') + opt('semi', s.stage, 'セミファイナル') +
       opt('final', s.stage, 'ファイナル') + opt('done', s.stage, '全日程終了') + '</select></label>' +
       '<div class="row3"><label>セミ進出<input name="semiTeams" inputmode="numeric" value="' + s.semiTeams + '"></label>' +
@@ -1015,10 +1159,36 @@
     document.querySelectorAll('.team-edit').forEach(function (form) {
       form.addEventListener('submit', function (e) {
         e.preventDefault();
-        call('saveTeam', { team: { id: form.dataset.team, name: form.name.value, color: form.color.value } })
-          .then(function () { toast('保存しました'); return refresh(false); }).catch(function () {});
+        var team = { name: form.name.value, color: form.color.value };
+        if (form.dataset.team) team.id = form.dataset.team;
+        call('saveTeam', { team: team })
+          .then(function () { toast(team.id ? '保存しました' : 'チームを追加しました'); return refresh(false); }).catch(function () {});
       });
     });
+    var sform = document.getElementById('seasonForm');
+    if (sform) {
+      sform.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var p = { name: sform.name.value.trim(), copyFrom: sform.copyFrom.value, makeCurrent: sform.makeCurrent.checked };
+        call('createSeason', p).then(function (r) {
+          toast('「' + p.name + '」シーズンを作成しました' + (p.copyFrom ? '(チーム' + r.teams + '・所属' + r.members + '人をコピー)' : ''));
+          return p.makeCurrent ? switchSeason(null) : refresh(false);
+        }).catch(function () {});
+      });
+    }
+    var df = document.getElementById('defaultsForm');
+    if (df) {
+      df.defaultPasswordRandom.addEventListener('change', function () {
+        df.defaultPassword.disabled = df.defaultPasswordRandom.checked;
+        if (df.defaultPasswordRandom.checked) df.defaultPassword.value = '';
+        else df.defaultPassword.focus();
+      });
+      df.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var x = { defaultPasswordRandom: df.defaultPasswordRandom.checked, defaultPassword: df.defaultPassword.value.trim(), newUserActive: df.newUserActive.checked, newUserViewPast: df.newUserViewPast.checked, ocrAutoRegister: df.ocrAutoRegister.checked };
+        call('saveSettings', { settings: x }).then(function () { toast('保存しました'); return refresh(false); }).catch(function () {});
+      });
+    }
     var sf = document.getElementById('settingsForm');
     if (sf) {
       sf.addEventListener('submit', function (e) {
@@ -1051,6 +1221,24 @@
       case 'close-ocr': state.ui.ocr = null; document.getElementById('ocrResult').innerHTML = ''; break;
       case 'toggle-ocr-photo': { var ph = document.getElementById('ocrPhoto'); if (ph) ph.hidden = !ph.hidden; break; }
       case 'close-modal': closeModal(); break;
+      case 'delete-team':
+        ask('このチームを削除します。所属している選手は「未所属」になります。よろしいですか？', function () {
+          call('deleteTeam', { id: el.dataset.id }).then(function () { toast('削除しました'); return refresh(false); }).catch(function () {});
+        });
+        break;
+      case 'pick-season': seasonPicker(); break;
+      case 'season-current': switchSeason(null); break;
+      case 'view-season': switchSeason(el.dataset.id); break;
+      case 'make-current':
+        ask('「' + el.dataset.name + '」を現在のシーズンにします。全員のアプリで最初に表示されるシーズンが変わります。よろしいですか？', function () {
+          call('setCurrentSeason', { id: el.dataset.id }).then(function () { toast('現在のシーズンを変更しました'); return switchSeason(null); }).catch(function () {});
+        }, '変更する');
+        break;
+      case 'delete-season':
+        ask('シーズン「' + el.dataset.name + '」を削除します。チーム・所属・予定も削除され、元に戻せません。よろしいですか？', function () {
+          call('deleteSeason', { id: el.dataset.id }).then(function () { toast('削除しました'); return refresh(false); }).catch(function () {});
+        });
+        break;
       case 'setui': state.ui[el.dataset.key] = el.dataset.key === 'schMonth' ? Number(el.dataset.val) : el.dataset.val; render(); break;
       case 'edit-schedule': scheduleForm(el.dataset.id ? (state.data.schedule || []).filter(function (x) { return x.id === el.dataset.id; })[0] : null); break;
       case 'bulk-schedule': bulkScheduleForm(); break;
