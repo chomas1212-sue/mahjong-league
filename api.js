@@ -66,6 +66,9 @@
     var teams = this._post('bootstrap', {}, A, s1).teams;
     teams.forEach(function (t, i) { self._post('saveTeam', { team: { id: t.id, name: DEMO_TEAMS[i] } }, A, s1); });
     this._post('bulkCreateUsers', { rows: NICKS.map(function (n, i) { return { nickname: n, teamName: DEMO_TEAMS[Math.floor(i / 4)], password: 'pass123' }; }) }, A, s1);
+    // デモでは、たろう / pass123 ですぐ試せるよう、初回のパスワード変更を省く
+    var ush = env.sheets.users._s.data, mc = ush[0].indexOf('mustChange');
+    ush.slice(1).forEach(function (row) { row[mc] = false; });
 
     var genScores = function () {
       var s = [25000, 25000, 25000, 25000];

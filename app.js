@@ -140,9 +140,11 @@
     document.getElementById('loginForm').addEventListener('submit', function (e) {
       e.preventDefault();
       var f = e.target;
-      call('login', { nickname: f.nickname.value, password: f.password.value }).then(function (r) {
+      var typed = f.password.value;
+      call('login', { nickname: f.nickname.value, password: typed }).then(function (r) {
         state.token = r.token;
         store.set(KEY + 'token', r.token);
+        state.ui.loginPassword = r.user && r.user.mustChange ? typed : null;
         location.hash = '#/standings';
         return refresh(true);
       }).catch(function () {});
@@ -156,7 +158,38 @@
     return { name: parts[0] || 'standings', a: parts[1], b: parts[2] };
   }
 
+  // ---------- 初回ログイン時のパスワード変更 ----------
+  function renderForceChange() {
+    var d = state.data;
+    var known = state.ui.loginPassword;
+    document.title = 'パスワードの変更';
+    $root.innerHTML =
+      '<div class="login">' +
+      '<div class="login-logo">🔑</div>' +
+      '<h1>パスワードの変更</h1>' +
+      '<p class="small center">' + esc(d.me.nickname) + ' さん、ようこそ。<br>初めてのログイン(または管理者がパスワードを再設定した)ため、ご自身のパスワードを決めてください。</p>' +
+      '<form id="forceForm" class="card">' +
+      (known ? '' : '<label>今のパスワード(配られたもの)<input type="password" name="old" autocomplete="current-password" required></label>') +
+      '<label>新しいパスワード(6文字以上)<input type="password" name="nw" autocomplete="new-password" required minlength="6"></label>' +
+      '<label>新しいパスワード(確認)<input type="password" name="nw2" autocomplete="new-password" required minlength="6"></label>' +
+      '<button class="btn primary block" type="submit">変更してはじめる</button>' +
+      '</form>' +
+      '<p class="center"><button class="linkish" data-act="logout">ログアウト</button></p>' +
+      '</div>';
+    document.getElementById('forceForm').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var f = e.target;
+      if (f.nw.value !== f.nw2.value) return toast('新しいパスワードが一致しません', true);
+      call('changePassword', { oldPassword: known || f.old.value, newPassword: f.nw.value }).then(function () {
+        state.ui.loginPassword = null;
+        toast('パスワードを変更しました');
+        return refresh(true);
+      }).catch(function () {});
+    });
+  }
+
   function render() {
+    if (state.data && state.data.mustChange) return renderForceChange();
     var r = route();
     var s = state.data.settings;
     if (r.name === 'admin' && !isAdmin()) r = { name: 'standings' };
@@ -995,7 +1028,7 @@
       html += '<div class="row clickable" data-act="edit-user" data-id="' + u.id + '">' +
         '<div class="colorbar" style="background:' + esc(teamColor(u.teamId)) + '"></div>' +
         '<div class="grow"><div class="name">' + esc(u.nickname) +
-        (u.role === 'admin' ? ' <span class="tag admin">管理者</span>' : '') + (!u.active ? ' <span class="tag off">ログイン不可</span>' : '') + '</div>' +
+        (u.role === 'admin' ? ' <span class="tag admin">管理者</span>' : '') + (!u.active ? ' <span class="tag off">ログイン不可</span>' : '') + (u.mustChange ? ' <span class="tag">PW変更待ち</span>' : '') + '</div>' +
         '<div class="small muted">' + esc(u.teamId ? teamName(u.teamId) : 'このシーズンは不参加') + (u.viewPast ? ' ・ 過去閲覧可' : '') + '</div></div><div class="chev">›</div></div>';
     });
     return html + '</div>';
@@ -1016,7 +1049,7 @@
       '<label class="check"><input type="checkbox" name="active"' + (u.active ? ' checked' : '') + '> ログイン可能</label>' +
       '<p class="small muted check-note">チェックを外すと、この人はアプリにログインできなくなります。試合結果の登録や、順位表・成績への表示はそのまま続けられます。</p>' +
       '<label class="check"><input type="checkbox" name="viewPast"' + (u.viewPast ? ' checked' : '') + '> 過去シーズンの閲覧を許可</label>' +
-      '<label>' + (isNew ? '初期パスワード' : '新しいパスワード(変更する場合のみ)') +
+      '<label>' + (isNew ? '初期パスワード(本人は初回ログイン時に変更します)' : (u.id === state.data.me.id ? '新しいパスワード(変更する場合のみ)' : '新しいパスワード(再設定する場合のみ。本人は次回ログイン時に変更します)')) +
       '<div class="inline"><input name="password" value="' + esc(pw) + '" autocomplete="off"><button type="button" class="btn" data-act="gen-pw">自動生成</button></div></label>' +
       '<div class="actions">' + (!isNew ? '<button type="button" class="btn danger" data-act="delete-user" data-id="' + u.id + '">削除</button>' : '') +
       '<button type="button" class="btn" data-act="close-modal">閉じる</button><button class="btn primary" type="submit">保存</button></div>' +
@@ -1040,7 +1073,7 @@
 
   function bulkForm() {
     openModal('<form id="bulkForm" class="form"><div class="card-title">ユーザー一括登録</div>' +
-      '<p class="small">1行に1人、「ニックネーム,チーム名」または「ニックネーム,チーム名,パスワード」の形で入力します。パスワードを省略すると、既定値の初期パスワード(既定値が「ランダム」なら自動生成)になります。ログイン可能にするかどうかは、既定値の設定に従います。Excelやスプレッドシートから2〜3列をコピーして貼り付けてもOKです。</p>' +
+      '<p class="small">1行に1人、「ニックネーム,チーム名」または「ニックネーム,チーム名,パスワード」の形で入力します。パスワードを省略すると、既定値の初期パスワード(既定値が「ランダム」なら自動生成)になります。ログイン可能にするかどうかは、既定値の設定に従います。登録した人は、初回ログイン時に自分のパスワードへ変更します。Excelやスプレッドシートから2〜3列をコピーして貼り付けてもOKです。</p>' +
       '<textarea name="csv" rows="10" placeholder="たろう,' + esc(state.data.teams[0] ? state.data.teams[0].name : 'チーム1') + '&#10;はなこ,' + esc(state.data.teams[1] ? state.data.teams[1].name : 'チーム2') + ',hanako123"></textarea>' +
       '<div class="actions"><button type="button" class="btn" data-act="close-modal">閉じる</button><button class="btn primary" type="submit">登録</button></div></form>');
     document.getElementById('bulkForm').addEventListener('submit', function (e) {
@@ -1183,10 +1216,13 @@
         '<br><span style="overflow-wrap:anywhere">' + esc(cfg.API_URL || 'デモモード') + '</span></p>' : '') +
       '<form id="pwForm"><label>現在のパスワード<input type="password" name="old" autocomplete="current-password" required></label>' +
       '<label>新しいパスワード(6文字以上)<input type="password" name="nw" autocomplete="new-password" required minlength="6"></label>' +
+      '<label>新しいパスワード(確認)<input type="password" name="nw2" autocomplete="new-password" required minlength="6"></label>' +
+      '<p class="small muted">変更すると、この端末以外でのログインは自動的にログアウトされます。</p>' +
       '<button class="btn block" type="submit">パスワードを変更</button></form>' +
       '<div class="actions"><button class="btn danger" data-act="logout">ログアウト</button><button class="btn" data-act="close-modal">閉じる</button></div></div>');
     document.getElementById('pwForm').addEventListener('submit', function (e) {
       e.preventDefault();
+      if (e.target.nw.value !== e.target.nw2.value) return toast('新しいパスワードが一致しません', true);
       call('changePassword', { oldPassword: e.target.old.value, newPassword: e.target.nw.value }).then(function () {
         closeModal(); toast('パスワードを変更しました');
       }).catch(function () {});
@@ -1376,7 +1412,11 @@
         if (navigator.clipboard) navigator.clipboard.writeText(state.ui.lastBulkCsv).then(function () { toast('コピーしました'); }, function () { toast('コピーできませんでした', true); });
         break;
       case 'download-bulk': {
-        var blob = new Blob(['﻿' + state.ui.lastBulkCsv], { type: 'text/csv' });
+        // Excel で開いたときに「= + - @」で始まる値が数式として動かないようにする
+        var safeCsv = state.ui.lastBulkCsv.split('\n').map(function (line) {
+          return line.split(',').map(function (c) { return /^[=+\-@]/.test(c) ? "'" + c : c; }).join(',');
+        }).join('\n');
+        var blob = new Blob(['﻿' + safeCsv], { type: 'text/csv' });
         var a = document.createElement('a');
         a.href = URL.createObjectURL(blob); a.download = 'users.csv'; a.click();
         break;
