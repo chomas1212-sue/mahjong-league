@@ -1256,6 +1256,7 @@
         (cur ? ' <span class="tag admin">現在</span>' : '') + (view ? ' <span class="tag">表示中</span>' : '') + '</div>' +
         '<div class="small muted">' + esc(C.STAGE_LABEL[x.stage] || '') + ' ・ ' + x.games + '試合</div></div>' +
         '<div class="season-actions">' + (view ? '' : '<button class="btn" data-act="view-season" data-id="' + esc(x.id) + '">表示</button>') +
+        '<button class="btn" data-act="rename-season" data-id="' + esc(x.id) + '" data-name="' + esc(x.name) + '">名前変更</button>' +
         (cur ? '' : '<button class="btn" data-act="make-current" data-id="' + esc(x.id) + '" data-name="' + esc(x.name) + '">現在にする</button>') +
         (!cur && !x.games ? '<button class="btn danger" data-act="delete-season" data-id="' + esc(x.id) + '" data-name="' + esc(x.name) + '">削除</button>' : '') +
         '</div></div>';
@@ -1270,6 +1271,31 @@
       '<p class="small muted">コピー元を選ぶと、参加チームと選手の所属、ルールを引き継ぎます。ステージはレギュラーから始まります。移籍や不参加は、作成後に「所属」タブで変更できます。試合結果と予定は引き継ぎません。コピーしなかった場合も、あとから「所属」タブでほかのシーズンからコピーできます。</p>' +
       '<div class="actions"><button class="btn primary" type="submit">作成</button></div></form>';
     return html;
+  }
+
+  /** シーズン名の変更。表示中でないシーズンも、そのシーズンを指定して保存する */
+  function renameSeasonForm(id, name) {
+    openModal('<form id="renameSeasonForm" class="form"><div class="card-title">シーズン名の変更</div>' +
+      '<label>新しいシーズン名<input name="name" maxlength="20" required value="' + esc(name) + '"></label>' +
+      '<p class="small muted">試合結果・所属・予定はそのまま引き継がれます。シーズンの一覧は名前の順に並びます。</p>' +
+      '<div class="actions"><button type="button" class="btn" data-act="close-modal">閉じる</button><button class="btn primary" type="submit">保存</button></div></form>');
+    var f = document.getElementById('renameSeasonForm');
+    f.name.focus();
+    f.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var nn = f.name.value.trim();
+      if (!nn) return;
+      if (nn === name) { closeModal(); return; }
+      var prev = api.season;
+      api.season = id === state.data.currentSeasonId ? null : id;
+      var done = function () { api.season = prev; };
+      call('saveSettings', { settings: { season: nn } }).then(function () {
+        done();
+        closeModal();
+        toast('「' + name + '」を「' + nn + '」に変更しました');
+        return refresh(false);
+      }, done).catch(function () {});
+    });
   }
 
   /** 新規ユーザーの初期パスワード(既定値がランダムなら自動生成) */
@@ -1552,6 +1578,7 @@
         }).catch(function () {});
         break;
       }
+      case 'rename-season': renameSeasonForm(el.dataset.id, el.dataset.name); break;
       case 'pick-season': seasonPicker(); break;
       case 'season-current': switchSeason(null); break;
       case 'view-season': switchSeason(el.dataset.id); break;

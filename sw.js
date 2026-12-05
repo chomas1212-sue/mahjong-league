@@ -1,6 +1,6 @@
 // アプリ本体をキャッシュしてオフラインでも起動できるようにする
 // ファイルを更新したら VERSION を上げてください
-var VERSION = 'mjl-v18';
+var VERSION = 'mjl-v19';
 var FILES = ['./', 'index.html', 'style.css?v=17', 'config.js?v=17', 'core.js?v=17', 'api.js?v=17', 'app.js?v=17',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 
