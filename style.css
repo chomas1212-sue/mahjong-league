@@ -257,3 +257,13 @@ textarea { resize: vertical; font-family: ui-monospace, monospace; font-size: 13
 .crop-h.bottom { bottom: -15px; }
 .crop-h::after { content: ''; position: absolute; left: 50%; top: 50%; width: 44px; height: 8px; margin: -4px 0 0 -22px; background: #ffd54f; border-radius: 4px; }
 .crop-label { position: absolute; left: 6px; top: 4px; background: #ffd54f; color: #222; font-size: 12px; font-weight: 800; padding: 1px 6px; border-radius: 4px; pointer-events: none; }
+
+/* 所属の一括設定 */
+.mem-bar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; background: var(--bg, #f4f1e8); padding: 6px 0 8px; }
+.mem-bar span { flex: 1; font-size: 13px; color: var(--muted); }
+.mem-bar .btn[disabled] { opacity: .45; }
+.mem-row { gap: 8px; }
+.mem-row .name { font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mem-row select { max-width: 48%; }
+.mem-row.changed { background: #fff8e1; }
+.team-cnt { white-space: nowrap; }

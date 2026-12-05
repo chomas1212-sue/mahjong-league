@@ -98,7 +98,7 @@
   function switchSeason(id) {
     if (id && id === state.data.currentSeasonId) id = null;
     api.season = id;
-    ['editGame', 'ocr', 'formDef', 'formSnapshot', 'openGame'].forEach(function (k) { state.ui[k] = null; });
+    ['editGame', 'ocr', 'formDef', 'formSnapshot', 'openGame', 'memEdits'].forEach(function (k) { state.ui[k] = null; });
     closeModal();
     return refresh(true).then(function () {
       toast('「' + seasonName() + '」シーズンを表示しています');
@@ -496,13 +496,14 @@
 
   // ---------- 管理 ----------
   function viewAdmin(tab, arg) {
-    var tabs = [['input', '結果入力'], ['schedule', '予定'], ['users', 'ユーザー'], ['teams', 'チーム'], ['seasons', 'シーズン'], ['settings', '設定'], ['defaults', '既定値']];
+    var tabs = [['input', '結果入力'], ['schedule', '予定'], ['users', 'ユーザー'], ['members', '所属'], ['teams', 'チーム'], ['seasons', 'シーズン'], ['settings', '設定'], ['defaults', '既定値']];
     var html = '<div class="seg admin-tabs">' + tabs.map(function (t) {
       return '<a href="#/admin/' + t[0] + '" class="' + (tab === t[0] ? 'on' : '') + '">' + t[1] + '</a>';
     }).join('') + '</div>';
     if (tab === 'users') return html + adminUsers();
     if (tab === 'schedule') return html + adminSchedule();
     if (tab === 'teams') return html + adminTeams();
+    if (tab === 'members') return html + adminMembers();
     if (tab === 'settings') return html + adminSettings();
     if (tab === 'defaults') return html + adminDefaults();
     if (tab === 'seasons') return html + adminSeasons();
@@ -803,15 +804,20 @@
       var pool = state.data.users.filter(function (u) { return allowedIds.indexOf(u.id) >= 0 && !used[u.id]; });
       var inTeam = team ? pool.filter(function (u) { return u.teamId === team.id; }) : [];
       var m = (inTeam.length ? C.matchUser(c.name, inTeam) : null) || C.matchUser(c.name, pool);
-      var reason = '';
+      var reason = '', unassigned = null;
       if (m) { selEl.value = m.user.id; used[m.user.id] = true; }
       else {
         selEl.value = '';
         var other = C.matchUser(c.name, state.data.users);
-        reason = other && allowedIds.indexOf(other.user.id) < 0 && other.user.teamId ? esc(other.user.nickname) + 'はこのステージに出場できません'
-          : other && used[other.user.id] ? '別の席と重複しています' : '該当なし';
+        if (other && !other.user.teamId && !used[other.user.id]) {
+          // 登録済みだが、このシーズンではどのチームにも所属していない
+          unassigned = other; reason = '未所属';
+        } else {
+          reason = other && allowedIds.indexOf(other.user.id) < 0 && other.user.teamId ? esc(other.user.nickname) + 'はこのステージに出場できません'
+            : other && used[other.user.id] ? '別の席と重複しています' : '該当なし';
+        }
       }
-      return { seat: idx, col: c, team: team, match: m, reason: reason, teamMismatch: m && team && m.user.teamId !== team.id, score: scores[idx] };
+      return { seat: idx, col: c, team: team, match: m, reason: reason, unassigned: unassigned, teamMismatch: m && team && m.user.teamId !== team.id, score: scores[idx] };
     });
     renderOcr();
     updatePreview();
@@ -826,13 +832,26 @@
     var o = state.ui.ocr;
     if (!o || !o.rows || !state.data.settings.ocrAutoRegister) return;
     var targets = o.rows.filter(function (x) { return x.col && x.col.name && x.reason === '該当なし' && !x.autoTried; });
-    if (!targets.length) return;
-    targets.forEach(function (x) { x.autoTried = true; });
+    // 登録済みでこのシーズンに未所属の人は、読み取ったチームに所属させる(新規登録はしない)
+    var assigns = o.rows.filter(function (x) { return x.unassigned && x.team && !x.autoTried; });
+    if (!targets.length && !assigns.length) return;
+    targets.concat(assigns).forEach(function (x) { x.autoTried = true; });
     o.auto = o.auto || [];
+    o.assigned = o.assigned || [];
     var failures = [];
-    o.autoStatus = '未登録の選手(' + targets.map(function (x) { return x.col.name; }).join('、') + ')を登録しています…';
+    o.autoStatus = [assigns.length ? '所属を設定しています(' + assigns.map(function (x) { return x.unassigned.user.nickname; }).join('、') + ')' : '',
+      targets.length ? '未登録の選手(' + targets.map(function (x) { return x.col.name; }).join('、') + ')を登録しています' : ''].filter(Boolean).join(' ・ ') + '…';
     renderOcr();
     busy(true);
+    var first = !assigns.length ? Promise.resolve() : api.call('saveMembers', { changes: assigns.map(function (x) {
+      return { userId: x.unassigned.user.id, teamId: x.team.id };
+    }) }, state.token).then(function () {
+      assigns.forEach(function (x) {
+        x.match = { user: Object.assign({}, x.unassigned.user, { teamId: x.team.id }), exact: x.unassigned.exact };
+        x.reason = ''; x.assignedNow = true; x.unassigned = null;
+        o.assigned.push(x.match.user.nickname + ' → ' + x.team.name);
+      });
+    }, function (err) { assigns.forEach(function (x) { x.assignError = err.message; }); });
     targets.reduce(function (p, x) {
       return p.then(function () {
         if (!x.team) { x.autoError = 'チームが読み取れませんでした'; failures.push(x); return; }
@@ -842,19 +861,19 @@
           o.auto.push({ name: saved.nickname, password: pw, active: saved.active });
         }, function (err) { x.autoError = err.message; failures.push(x); });
       });
-    }, Promise.resolve()).then(function () {
+    }, first).then(function () {
       busy(false);
       o.autoStatus = '';
-      // 入力中の内容を残したまま、登録した選手を席に入れる
+      // 入力中の内容を残したまま、登録・所属させた選手を席に入れる
       var snap = readGameForm();
-      o.rows.forEach(function (x) { if (x.autoRegistered && x.match) snap.seats[x.seat].userId = x.match.user.id; });
+      o.rows.forEach(function (x) { if ((x.autoRegistered || x.assignedNow) && x.match) snap.seats[x.seat].userId = x.match.user.id; });
       state.ui.formSnapshot = snap;
       return refresh(false);
     }).then(function () {
       if (failures.length) {
         ocrRegister(failures[0].seat, failures[0].autoError + (failures.length > 1 ? '(ほかに' + (failures.length - 1) + '人。読み取り結果の「＋ユーザー登録」から登録できます)' : ''));
-      } else if (o.auto.length) {
-        toast(o.auto.length + '人を自動登録しました');
+      } else if (o.auto.length || assigns.length) {
+        toast([o.auto.length ? o.auto.length + '人を自動登録しました' : '', assigns.filter(function (x) { return x.assignedNow; }).length ? assigns.filter(function (x) { return x.assignedNow; }).length + '人の所属を設定しました' : ''].filter(Boolean).join('、'));
       }
     }).catch(function () { busy(false); });
   }
@@ -883,8 +902,11 @@
         '<table class="gt ocr"><tr class="ocr-head"><td>席</td><td>チーム / 用紙の名前</td><td>→ 選手</td><td class="num">点数</td></tr>' +
         o.rows.map(function (x) {
           if (x.missing) return '<tr><td>' + C.SEAT_LABEL[x.seat] + '</td><td colspan="3" class="minus">読み取れませんでした</td></tr>';
-          var who = x.match ? esc(x.match.user.nickname) + (x.autoRegistered ? ' <span class="tag admin">自動登録</span>' : (x.match.exact ? '' : ' <span class="tag">推定</span>')) +
+          var who = x.match ? esc(x.match.user.nickname) + (x.autoRegistered ? ' <span class="tag admin">自動登録</span>' : x.assignedNow ? ' <span class="tag admin">所属を設定</span>' : (x.match.exact ? '' : ' <span class="tag">推定</span>')) +
             (x.teamMismatch ? ' <span class="tag off">チーム違い</span>' : '')
+            : x.unassigned ? esc(x.unassigned.user.nickname) + (x.unassigned.exact ? '' : ' <span class="tag">推定</span>') +
+              '<div class="small minus">このシーズンは未所属' + (x.assignError ? '(' + esc(x.assignError) + ')' : '') + '</div>' +
+              '<button type="button" class="mini-btn" data-act="ocr-assign" data-i="' + x.seat + '">' + (x.team ? '＋' + esc(x.team.name) + 'に所属させる' : '＋所属を設定') + '</button>'
             : '<span class="minus">' + x.reason + '</span>' +
               (x.reason === '該当なし' && x.col.name ? ' <button type="button" class="mini-btn" data-act="ocr-register" data-i="' + x.seat + '">＋ユーザー登録</button>' : '');
           return '<tr><td>' + C.SEAT_LABEL[x.seat] + (x.col.seatGuessed ? '<span class="minus">?</span>' : '') + '</td>' +
@@ -895,6 +917,9 @@
         '<div class="small muted">写真と見比べて確認し、問題なければ下の「登録する」を押してください。</div>';
     }
     if (o.autoStatus) html += '<div class="ocr-auto">' + esc(o.autoStatus) + '</div>';
+    if (o.assigned && o.assigned.length) {
+      html += '<div class="ocr-auto"><b>所属を設定した選手</b>(' + esc(seasonName()) + 'シーズン)<br>' + o.assigned.map(esc).join('<br>') + '</div>';
+    }
     if (o.auto && o.auto.length) {
       html += '<div class="ocr-auto"><b>自動登録した選手</b>(この表示を閉じるとパスワードは再表示できません)<br>' + o.auto.map(function (a) {
         return esc(a.name) + ' ・ パスワード: <b>' + esc(a.password) + '</b>' + (a.active ? '' : ' ・ ログイン不可で登録');
@@ -905,6 +930,33 @@
       '<button type="button" class="linkish" data-act="close-ocr">読み取り結果を閉じる</button></div>' +
       '<img id="ocrPhoto" class="ocr-photo" src="' + o.photoUrl + '" alt="読み取った成績表" hidden></div>';
     box.innerHTML = html;
+  }
+
+  /** 登録済みだがこのシーズンに未所属の人を、読み取ったチーム(読めなければ編集画面で選んだチーム)に所属させる */
+  function ocrAssign(seatIdx) {
+    var o = state.ui.ocr;
+    var row = o && o.rows && o.rows[seatIdx];
+    if (!row || !row.unassigned) return;
+    var user = row.unassigned.user;
+    var done = function (teamId) {
+      var snap = readGameForm();
+      snap.seats[seatIdx].userId = user.id;
+      state.ui.formSnapshot = snap;
+      row.match = { user: Object.assign({}, user, { teamId: teamId }), exact: row.unassigned.exact };
+      row.reason = ''; row.assignedNow = true; row.unassigned = null;
+      row.teamMismatch = row.team && teamId !== row.team.id;
+      o.assigned = o.assigned || [];
+      o.assigned.push(user.nickname + ' → ' + teamName(teamId));
+    };
+    if (!row.team) {
+      userForm(user, null, function (saved) { if (saved && saved.teamId) done(saved.teamId); });
+      return;
+    }
+    call('saveMembers', { changes: [{ userId: user.id, teamId: row.team.id }] }).then(function () {
+      done(row.team.id);
+      toast(user.nickname + 'を' + row.team.name + 'に所属させました');
+      return refresh(false);
+    }).catch(function () {});
   }
 
   /** 写真で読めたが未登録だった人を、その場でユーザー登録する */
@@ -1097,21 +1149,93 @@
   }
 
   function adminTeams() {
+    var d = state.data;
     var html = '<div class="card list">';
-    state.data.teams.forEach(function (t) {
+    d.teams.forEach(function (t) {
+      var cnt = d.users.filter(function (u) { return u.teamId === t.id; }).length;
       html += '<form class="row team-edit" data-team="' + t.id + '">' +
         '<input type="color" name="color" value="' + esc(t.color) + '">' +
         '<input name="name" class="grow" maxlength="30" value="' + esc(t.name) + '">' +
+        '<span class="small muted team-cnt">' + cnt + '人</span>' +
         '<button class="btn" type="submit">保存</button>' +
-        '<button class="btn danger icon-del" type="button" data-act="delete-team" data-id="' + t.id + '" aria-label="削除">✕</button></form>';
+        '<button class="btn danger icon-del" type="button" data-act="delete-team" data-id="' + t.id + '" data-name="' + esc(t.name) + '" aria-label="このシーズンから外す">✕</button></form>';
     });
-    if (!state.data.teams.length) html += '<div class="empty">このシーズンにはまだチームがありません</div>';
+    if (!d.teams.length) html += '<div class="empty">このシーズンにはまだチームがありません</div>';
     html += '<form class="row team-edit" data-team="">' +
       '<input type="color" name="color" value="#607d8b">' +
-      '<input name="name" class="grow" maxlength="30" placeholder="追加するチーム名">' +
-      '<button class="btn primary" type="submit">＋追加</button></form>';
-    return '<div class="meta">「' + esc(seasonName()) + '」シーズンのチーム(' + state.data.teams.length + 'チーム)</div>' + html +
-      '</div><p class="small muted">チームはシーズンごとです。試合結果や予定があるチームは削除できません。所属メンバーの変更は「ユーザー」タブから行います。</p>';
+      '<input name="name" class="grow" maxlength="30" placeholder="新しいチーム名">' +
+      '<button class="btn primary" type="submit">＋追加</button></form></div>';
+    var others = (d.allTeams || []).filter(function (t) { return !d.teams.some(function (x) { return x.id === t.id; }); });
+    if (others.length) {
+      html += '<form id="joinTeamForm" class="card form"><div class="card-title">ほかのシーズンのチームを追加</div>' +
+        '<div class="inline"><select name="teamId" class="grow">' + others.map(function (t) {
+          return '<option value="' + t.id + '">' + esc(t.name) + (t.seasons.length ? '(' + esc(t.seasons.join('・')) + ')' : '(どのシーズンにも未参加)') + '</option>';
+        }).join('') + '</select><button class="btn primary" type="submit">追加</button></div></form>';
+    }
+    return '<div class="meta">「' + esc(seasonName()) + '」シーズンの参加チーム(' + d.teams.length + 'チーム)</div>' + html +
+      '<p class="small muted">チームは全シーズン共通です。名前と色を変えると、すべてのシーズンに反映されます。' +
+      '✕ はこのシーズンから外すだけで、ほかのシーズンには残ります(このシーズンの試合結果や予定があるチームは外せません)。' +
+      '選手の所属は「所属」タブで設定します。</p>';
+  }
+
+  /** 所属の一括設定: 表示中のシーズンで、誰がどのチームかをまとめて変える */
+  function adminMembers() {
+    var d = state.data;
+    var edits = state.ui.memEdits || (state.ui.memEdits = {});
+    var q = (state.ui.mQuery || '').toLowerCase();
+    var filter = state.ui.mFilter || '';
+    var cur = function (u) { return u.id in edits ? edits[u.id] : u.teamId || ''; };
+    var users = d.users.filter(function (u) {
+      if (q && u.nickname.toLowerCase().indexOf(q) < 0) return false;
+      if (filter === '_none') return !u.teamId;
+      if (filter === '_changed') return u.id in edits;
+      return !filter || u.teamId === filter;
+    }).sort(function (a, b) {
+      var ta = teamById(a.teamId), tb = teamById(b.teamId);
+      return ((ta ? ta.order : 999) - (tb ? tb.order : 999)) || a.nickname.localeCompare(b.nickname, 'ja');
+    });
+    var none = d.users.filter(function (u) { return !u.teamId; }).length;
+    var nChanged = Object.keys(edits).length;
+    var html = '<div class="meta">「' + esc(seasonName()) + '」シーズンの所属 ・ 所属あり ' + (d.users.length - none) + '人 / 未所属 ' + none + '人</div>';
+    if (!d.teams.length) {
+      return html + '<div class="card empty">このシーズンにはまだチームがありません。先に「チーム」タブでチームを追加するか、下の「ほかのシーズンからコピー」を使ってください。</div>' + copyMembersForm();
+    }
+    html += '<div class="filters"><input id="mQuery" placeholder="ニックネームで検索" value="' + esc(state.ui.mQuery || '') + '">' +
+      '<select data-act="setui-select" data-key="mFilter"><option value="">全員</option>' +
+      '<option value="_none"' + (filter === '_none' ? ' selected' : '') + '>未所属のみ</option>' +
+      (nChanged ? '<option value="_changed"' + (filter === '_changed' ? ' selected' : '') + '>変更した人</option>' : '') +
+      d.teams.map(function (t) { return '<option value="' + t.id + '"' + (filter === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>'; }).join('') +
+      '</select></div>';
+    html += '<div class="mem-bar"><span id="memCount">' + (nChanged ? nChanged + '人を変更中' : '変更なし') + '</span>' +
+      '<button class="btn" data-act="mem-reset"' + (nChanged ? '' : ' disabled') + '>取り消し</button>' +
+      '<button class="btn primary" data-act="mem-save"' + (nChanged ? '' : ' disabled') + '>保存</button></div>';
+    var opts = function (sel) {
+      return '<option value="">(未所属)</option>' + d.teams.map(function (t) {
+        return '<option value="' + t.id + '"' + (sel === t.id ? ' selected' : '') + '>' + esc(t.name) + '</option>';
+      }).join('');
+    };
+    html += '<div class="card list mem-list">' + (users.length ? users.map(function (u) {
+      var v = cur(u);
+      return '<div class="row mem-row' + (u.id in edits ? ' changed' : '') + '" data-uid="' + u.id + '">' +
+        '<div class="colorbar" style="background:' + esc(teamColor(v)) + '"></div>' +
+        '<div class="grow name">' + esc(u.nickname) + (!u.active ? ' <span class="tag off">ログイン不可</span>' : '') + '</div>' +
+        '<select class="mem-sel" data-uid="' + u.id + '">' + opts(v) + '</select></div>';
+    }).join('') : '<div class="empty">該当する人がいません</div>') + '</div>';
+    html += copyMembersForm();
+    html += '<p class="small muted">スプレッドシートの「members」シートでも直接編集できます。シーズン名・ニックネーム・チーム名の3列を書けば、IDの列は次に何か保存したときに自動で入ります(メニュー「麻雀リーグ」→「参加チーム・所属シートを整える」ですぐに整えることもできます)。所属をやめるときは行を削除してください。</p>';
+    return html;
+  }
+
+  function copyMembersForm() {
+    var d = state.data;
+    var others = d.seasons.filter(function (x) { return x.id !== d.seasonId; }).slice().reverse();
+    if (!others.length) return '';
+    return '<form id="copyMembersForm" class="card form"><div class="card-title">ほかのシーズンからコピー</div>' +
+      '<div class="inline"><select name="from" class="grow">' + others.map(function (x) {
+        return '<option value="' + esc(x.id) + '">' + esc(x.name) + 'シーズン</option>';
+      }).join('') + '</select><button class="btn primary" type="submit">コピー</button></div>' +
+      '<label class="check"><input type="checkbox" name="overwrite"> すでに所属がある人も上書きする</label>' +
+      '<p class="small muted check-note">コピー元のシーズンでの所属を、このシーズンに写します。チームもこのシーズンの参加チームに自動で追加されます。通常は、まだ所属がない人だけに写します。</p></form>';
   }
 
   function seasonPicker() {
@@ -1138,12 +1262,12 @@
     }).join('') + '</div>';
     html += '<form id="seasonForm" class="card form"><div class="card-title">新しいシーズンを作る</div>' +
       '<label>シーズン名<input name="name" maxlength="20" required placeholder="例: 27-28"></label>' +
-      '<label>チームと所属のコピー元<select name="copyFrom"><option value="">コピーしない(チームを一から作る)</option>' +
+      '<label>参加チームと所属のコピー元<select name="copyFrom"><option value="">コピーしない(あとで設定する)</option>' +
       d.seasons.slice().reverse().map(function (x) {
         return '<option value="' + esc(x.id) + '"' + (x.id === d.currentSeasonId ? ' selected' : '') + '>' + esc(x.name) + 'シーズン</option>';
       }).join('') + '</select></label>' +
       '<label class="check"><input type="checkbox" name="makeCurrent" checked> 作成したシーズンを「現在のシーズン」にする</label>' +
-      '<p class="small muted">コピー元を選ぶと、チーム(名前・色)と選手の所属、ルールを引き継ぎます。ステージはレギュラーから始まります。移籍や不参加は、作成後に「ユーザー」タブで変更できます。試合結果と予定は引き継ぎません。</p>' +
+      '<p class="small muted">コピー元を選ぶと、参加チームと選手の所属、ルールを引き継ぎます。ステージはレギュラーから始まります。移籍や不参加は、作成後に「所属」タブで変更できます。試合結果と予定は引き継ぎません。コピーしなかった場合も、あとから「所属」タブでほかのシーズンからコピーできます。</p>' +
       '<div class="actions"><button class="btn primary" type="submit">作成</button></div></form>';
     return html;
   }
@@ -1292,6 +1416,52 @@
         var n = document.getElementById('uQuery'); n.focus(); n.setSelectionRange(pos, pos);
       });
     }
+    var mq = document.getElementById('mQuery');
+    if (mq) {
+      mq.addEventListener('input', function () {
+        state.ui.mQuery = mq.value;
+        var pos = mq.selectionStart;
+        render();
+        var n = document.getElementById('mQuery'); n.focus(); n.setSelectionRange(pos, pos);
+      });
+    }
+    document.querySelectorAll('.mem-sel').forEach(function (sel) {
+      sel.addEventListener('change', function () {
+        var u = userById(sel.dataset.uid);
+        var ed = state.ui.memEdits || (state.ui.memEdits = {});
+        if (sel.value === (u.teamId || '')) delete ed[u.id]; else ed[u.id] = sel.value;
+        var row = sel.closest('.mem-row');
+        row.classList.toggle('changed', u.id in ed);
+        row.querySelector('.colorbar').style.background = teamColor(sel.value);
+        var n = Object.keys(ed).length;
+        document.getElementById('memCount').textContent = n ? n + '人を変更中' : '変更なし';
+        document.querySelectorAll('[data-act="mem-save"],[data-act="mem-reset"]').forEach(function (b) { b.disabled = !n; });
+      });
+    });
+    var jf = document.getElementById('joinTeamForm');
+    if (jf) {
+      jf.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var t = (state.data.allTeams || []).filter(function (x) { return x.id === jf.teamId.value; })[0];
+        if (!t) return;
+        call('saveTeam', { team: { id: t.id, name: t.name } }).then(function () { toast('「' + t.name + '」を追加しました'); return refresh(false); }).catch(function () {});
+      });
+    }
+    var cmf = document.getElementById('copyMembersForm');
+    if (cmf) {
+      cmf.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var from = cmf.from.value, over = cmf.overwrite.checked;
+        var name = cmf.from.options[cmf.from.selectedIndex].text;
+        ask(name + 'の所属を、' + seasonName() + 'シーズンに' + (over ? 'コピーします(すでに所属がある人も上書き)' : 'コピーします(まだ所属がない人だけ)') + '。よろしいですか？', function () {
+          call('copyMembers', { from: from, overwrite: over }).then(function (r) {
+            state.ui.memEdits = {};
+            toast(r.copied + '人をコピーしました' + (r.skipped ? '(所属済みの' + r.skipped + '人はそのまま)' : ''));
+            return refresh(false);
+          }).catch(function () {});
+        }, 'コピーする');
+      });
+    }
     document.querySelectorAll('.team-edit').forEach(function (form) {
       form.addEventListener('submit', function (e) {
         e.preventDefault();
@@ -1357,14 +1527,31 @@
       case 'ocr-read-crop': readPhotoPart(false); break;
       case 'ocr-read-all': readPhotoPart(true); break;
       case 'ocr-register': ocrRegister(Number(el.dataset.i)); break;
+      case 'ocr-assign': ocrAssign(Number(el.dataset.i)); break;
       case 'close-ocr': state.ui.ocr = null; document.getElementById('ocrResult').innerHTML = ''; break;
       case 'toggle-ocr-photo': { var ph = document.getElementById('ocrPhoto'); if (ph) ph.hidden = !ph.hidden; break; }
       case 'close-modal': closeModal(); break;
       case 'delete-team':
-        ask('このチームを削除します。所属している選手は「未所属」になります。よろしいですか？', function () {
-          call('deleteTeam', { id: el.dataset.id }).then(function () { toast('削除しました'); return refresh(false); }).catch(function () {});
-        });
+        ask('「' + el.dataset.name + '」を' + seasonName() + 'シーズンから外します。このシーズンでこのチームに所属している選手は「未所属」になります。ほかのシーズンのデータはそのまま残ります。よろしいですか？', function () {
+          call('deleteTeam', { id: el.dataset.id }).then(function (r) {
+            toast(r && r.deleted ? 'チームを削除しました(どのシーズンにも参加していないため)' : 'このシーズンから外しました');
+            return refresh(false);
+          }).catch(function () {});
+        }, '外す');
         break;
+      case 'mem-reset': state.ui.memEdits = {}; render(); break;
+      case 'mem-save': {
+        var ed = state.ui.memEdits || {};
+        var changes = Object.keys(ed).map(function (k) { return { userId: k, teamId: ed[k] }; });
+        if (!changes.length) break;
+        call('saveMembers', { changes: changes }).then(function (r) {
+          state.ui.memEdits = {};
+          if (state.ui.mFilter === '_changed') state.ui.mFilter = '';
+          toast(r.saved + '人の所属を保存しました');
+          return refresh(false);
+        }).catch(function () {});
+        break;
+      }
       case 'pick-season': seasonPicker(); break;
       case 'season-current': switchSeason(null); break;
       case 'view-season': switchSeason(el.dataset.id); break;
