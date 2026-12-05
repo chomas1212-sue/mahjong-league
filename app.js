@@ -1169,11 +1169,13 @@
     if (others.length) {
       html += '<form id="joinTeamForm" class="card form"><div class="card-title">ほかのシーズンのチームを追加</div>' +
         '<div class="inline"><select name="teamId" class="grow">' + others.map(function (t) {
-          return '<option value="' + t.id + '">' + esc(t.name) + (t.seasons.length ? '(' + esc(t.seasons.join('・')) + ')' : '(どのシーズンにも未参加)') + '</option>';
+          var hist = t.seasons.map(function (x) { return x.season + (x.name !== t.name ? ':' + x.name : ''); }).join('・');
+          return '<option value="' + t.id + '">' + esc(t.name) + (t.seasons.length ? '(' + esc(hist) + ')' : '(どのシーズンにも未参加)') + '</option>';
         }).join('') + '</select><button class="btn primary" type="submit">追加</button></div></form>';
     }
     return '<div class="meta">「' + esc(seasonName()) + '」シーズンの参加チーム(' + d.teams.length + 'チーム)</div>' + html +
-      '<p class="small muted">チームは全シーズン共通です。名前と色を変えると、すべてのシーズンに反映されます。' +
+      '<p class="small muted">チーム名と色はシーズンごとです。ここで変えても、ほかのシーズンの名前・色は変わりません。' +
+      '名前が変わっても同じチームとして扱います。前のシーズンにいたチームは、下の「ほかのシーズンのチームを追加」から選ぶと、同じチームとしてつながります。' +
       '✕ はこのシーズンから外すだけで、ほかのシーズンには残ります(このシーズンの試合結果や予定があるチームは外せません)。' +
       '選手の所属は「所属」タブで設定します。</p>';
   }
@@ -1470,7 +1472,7 @@
         e.preventDefault();
         var t = (state.data.allTeams || []).filter(function (x) { return x.id === jf.teamId.value; })[0];
         if (!t) return;
-        call('saveTeam', { team: { id: t.id, name: t.name } }).then(function () { toast('「' + t.name + '」を追加しました'); return refresh(false); }).catch(function () {});
+        call('saveTeam', { team: { id: t.id, name: t.name, color: t.color } }).then(function () { toast('「' + t.name + '」を追加しました(名前・色はこのシーズンだけ変えられます)'); return refresh(false); }).catch(function () {});
       });
     }
     var cmf = document.getElementById('copyMembersForm');
@@ -1494,7 +1496,7 @@
         var team = { name: form.name.value, color: form.color.value };
         if (form.dataset.team) team.id = form.dataset.team;
         call('saveTeam', { team: team })
-          .then(function () { toast(team.id ? '保存しました' : 'チームを追加しました'); return refresh(false); }).catch(function () {});
+          .then(function () { toast(team.id ? '保存しました(' + seasonName() + 'シーズンのみ)' : 'チームを追加しました'); return refresh(false); }).catch(function () {});
       });
     });
     var sform = document.getElementById('seasonForm');
